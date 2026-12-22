@@ -47,7 +47,7 @@ public class Hid extends Service {
             NotificationManager.class.getMethod("createNotificationChannel", c).invoke(getSystemService(NOTIFICATION_SERVICE), ch);
             Notification.Builder.class.getMethod("setChannelId", String.class).invoke(b, "pad");
         } catch (Exception e) { throw new RuntimeException(e); }
-        b.setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentTitle("eFootball Keys is running").setOngoing(true)
+        b.setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentTitle("Efootball Google book controller is running").setOngoing(true)
          .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, Main.class), 0x04000000));
         startForeground(1, b.build());
     }
@@ -59,7 +59,7 @@ public class Hid extends Service {
         byte[] d = new byte[desc.length];
         for (int i = 0; i < d.length; i++) d[i] = (byte) desc[i];
         Executor ex = new Executor() { public void execute(Runnable r) { main.post(r); } };
-        hid.registerApp(new BluetoothHidDeviceAppSdpSettings("eFootball Keys", "Phone keyboard", "pad", (byte) 0x40, d),
+        hid.registerApp(new BluetoothHidDeviceAppSdpSettings("Efootball Google book controller", "Phone keyboard", "pad", (byte) 0x40, d),
             null, null, ex, new BluetoothHidDevice.Callback() {
                 public void onAppStatusChanged(BluetoothDevice dev, boolean reg) {
                     if (closed) return;

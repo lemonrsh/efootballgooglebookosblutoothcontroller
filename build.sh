@@ -8,9 +8,10 @@ rm -rf build && mkdir -p build/stubs build/classes
 javac --release 8 -Xlint:-options -d build/stubs -cp "$J" stub/android/bluetooth/*.java
 javac -encoding utf8 --release 8 -Xlint:-options -nowarn -d build/classes -cp "build/stubs:$J" src/com/pad/kb/*.java
 dalvik-exchange --dex --output=build/classes.dex build/classes
-aapt package -f -M AndroidManifest.xml -I "$J" -F build/unsigned.apk
+# -0 arsc: Android 11+ refuses to install apps whose resources.arsc is compressed
+aapt package -f -0 arsc -M AndroidManifest.xml -S res -I "$J" -F build/unsigned.apk
 (cd build && aapt add unsigned.apk classes.dex >/dev/null)
 zipalign -f 4 build/unsigned.apk build/aligned.apk
 [ -f debug.jks ] || keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias a -keyalg RSA -validity 3650 -dname CN=debug
-apksigner sign --ks debug.jks --ks-pass pass:android --out build/efootball-keys.apk build/aligned.apk
-echo "Built build/efootball-keys.apk"
+apksigner sign --ks debug.jks --ks-pass pass:android --out build/efootball-google-book-controller.apk build/aligned.apk
+echo "Built build/efootball-google-book-controller.apk"

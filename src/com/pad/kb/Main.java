@@ -3,6 +3,7 @@ import android.app.*;
 import android.bluetooth.*;
 import android.content.*;
 import android.graphics.*;
+import android.media.AudioAttributes;
 import android.os.*;
 import android.util.SparseIntArray;
 import android.view.*;
@@ -66,6 +67,10 @@ public class Main extends Activity {
         final java.util.ArrayList<float[]> trail = new java.util.ArrayList<float[]>(); // x, y, time, pointer
         final byte[] sent = new byte[8];
         static final int TRAIL_MS = 220;
+        static final float INNER = .62f; // inner circle of a button: main key inside it, arrows only outside it
+        static final int BUZZ_MS = 40;   // shorter pulses end before many phone motors have started moving
+        // untagged short pulses count as touch feedback and are dropped when that system setting is off
+        final AudioAttributes buzzType = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build();
         int alpha, selected = 0; boolean edit; float kx, ky, downX, downY;
 
         Pad(Context c) {
@@ -93,6 +98,7 @@ public class Main extends Activity {
             e.apply();
         }
         float rad(int g) { return getHeight() * (g == 0 ? .21f : g == 3 ? .135f : .118f) * size[g]; }
+        void buzz() { vib.vibrate(BUZZ_MS, buzzType); }
         void circle(Canvas c, float x, float y, float r, int col) {
             p.setColor(col); p.setAlpha(alpha); c.drawCircle(x, y, r, p);
         }
@@ -131,14 +137,16 @@ public class Main extends Activity {
                     boolean on = (m >> i & 1) != 0;
                     circle(c, x, y, r, on ? 0xFF7FD6A0 : 0xFF9FC7A6);
                     circle(c, x, y, r*.95f, on ? 0xFF3FA66A : 0xFF1F5B35);
-                    text(c, label[i], x, y, r*.34f);
-                    text(c, keyName[key[i]], x, y + r*.42f, r*.2f);
+                    circle(c, x, y, r*INNER, on ? 0xFFB9F2CD : 0xFF9FC7A6);
+                    circle(c, x, y, r*(INNER - .04f), on ? 0xFF55C283 : 0xFF2F7D4C);
+                    text(c, label[i], x, y - r*.05f, r*.24f);
+                    text(c, keyName[key[i]], x, y + r*.29f, r*.18f);
                     String[] icon = {"▲","◀","▼","▶"};
                     for (int d = 0; d < 4; d++) {
                         int k = arrow(g, d);
-                        float ax = x + DX[d]*r*.76f, ay = y + DY[d]*r*.76f;
-                        if ((m >> k & 1) != 0) circle(c, ax, ay, r*.24f, 0xFF2E9DFF);
-                        text(c, edit ? keyName[key[k]] : icon[d], ax, ay, r*(edit ? .18f : .27f));
+                        float ax = x + DX[d]*r*.79f, ay = y + DY[d]*r*.79f;
+                        if ((m >> k & 1) != 0) circle(c, ax, ay, r*.17f, 0xFF2E9DFF);
+                        text(c, edit ? keyName[key[k]] : icon[d], ax, ay, r*(edit ? .16f : .25f));
                     }
                 }
             }
@@ -207,7 +215,7 @@ public class Main extends Activity {
                 if (st[2] >= 0) return 1 << arrow(g, (int) st[2]);   // tapped an arrow icon
                 int main = 1 << (g + 3);
                 float sx = x - st[0], sy = y - st[1];
-                if (Math.hypot(sx, sy) > r*.22f) main |= 1 << arrow(g, side(sx, sy));  // swipe
+                if (Math.hypot(dx, dy) > INNER && Math.hypot(sx, sy) > r*.22f) main |= 1 << arrow(g, side(sx, sy));  // swiped out of the inner circle
                 return main;
             }
             float d = (float) Math.hypot(dx, dy);
@@ -220,7 +228,7 @@ public class Main extends Activity {
             return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 << 9 : 1 << 11) : (dy < 0 ? 1 << 8 : 1 << 10);
         }
         void set(int id, int m) {
-            if ((m & ~held.get(id)) != 0) vib.vibrate(15);
+            if ((m & ~held.get(id)) != 0) buzz();
             held.put(id, m);
         }
 
@@ -229,16 +237,16 @@ public class Main extends Activity {
             float x = e.getX(i), y = e.getY(i);
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 for (int t = 0; t < (edit ? 8 : 4); t++)
-                    if (Math.abs(x - toolX(t)) < getHeight()*.085f && y < getHeight()*.13f) { vib.vibrate(15); tool(t); invalidate(); return true; }
+                    if (Math.abs(x - toolX(t)) < getHeight()*.085f && y < getHeight()*.13f) { buzz(); tool(t); invalidate(); return true; }
                 int g = hit(x, y);
                 if (g >= 0) {
                     owner.put(id, g);
-                    if (edit) { selected = g; downX = x; downY = y; vib.vibrate(15); }
+                    if (edit) { selected = g; downX = x; downY = y; buzz(); }
                     else {
                         float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
                         requestUnbufferedDispatch(e);
                         if (g > 0) { trail.clear(); point(x, y, id); }
-                        start.put(id, new float[]{x, y, g > 0 && Math.hypot(dx, dy) > rad(g)*.55f ? side(dx, dy) : -1});
+                        start.put(id, new float[]{x, y, g > 0 && Math.hypot(dx, dy) > rad(g)*INNER ? side(dx, dy) : -1});
                         set(id, controls(id, g, x, y));
                     }
                 }
@@ -252,7 +260,7 @@ public class Main extends Activity {
                         if (!moved && downX >= 0) {
                             if (g >= 1 && g <= 4) {
                                 float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
-                                assign(Math.hypot(dx, dy) > rad(g)*.55f ? arrow(g, side(dx, dy)) : g + 3);
+                                assign(Math.hypot(dx, dy) > rad(g)*INNER ? arrow(g, side(dx, dy)) : g + 3);
                             }
                             else {
                                 float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();

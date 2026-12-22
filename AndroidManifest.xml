@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pad.kb" android:versionCode="5" android:versionName="3.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pad.kb" android:versionCode="6" android:versionName="3.2">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="30"/>
     <uses-permission android:name="android.permission.BLUETOOTH"/>
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <application android:label="eFootball Keys">
+    <application android:label="Efootball Google book controller" android:icon="@mipmap/ic_launcher">
         <service android:name=".Hid"/>
         <activity android:name=".Main" android:launchMode="singleTask" android:exported="true" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
