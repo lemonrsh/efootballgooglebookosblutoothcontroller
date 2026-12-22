@@ -63,11 +63,12 @@ public class Main extends Activity {
         final SparseIntArray held = new SparseIntArray();  // pointer -> mask of controls
         final Paint p = new Paint(1);
         final Vibrator vib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
-        final android.util.SparseArray<float[]> start = new android.util.SparseArray<float[]>(); // pointer -> x, y, arrow
+        final android.util.SparseArray<float[]> start = new android.util.SparseArray<float[]>(); // pointer -> x, y
         final java.util.ArrayList<float[]> trail = new java.util.ArrayList<float[]>(); // x, y, time, pointer
         final byte[] sent = new byte[8];
         static final int TRAIL_MS = 220;
-        static final float INNER = .62f; // inner circle of a button: main key inside it, arrows only outside it
+        static final float INNER = .62f; // inner circle of a button; in edit mode, tapping outside it picks an arrow
+        static final float SWIPE = .5f;  // finger travel, in button radii, that turns a press into a swipe
         static final int BUZZ_MS = 40;   // shorter pulses end before many phone motors have started moving
         // untagged short pulses count as touch feedback and are dropped when that system setting is off
         final AudioAttributes buzzType = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build();
@@ -212,10 +213,9 @@ public class Main extends Activity {
             if (g >= 1 && g <= 4) {
                 float[] st = start.get(id);
                 if (st == null) return 0;
-                if (st[2] >= 0) return 1 << arrow(g, (int) st[2]);   // tapped an arrow icon
                 int main = 1 << (g + 3);
                 float sx = x - st[0], sy = y - st[1];
-                if (Math.hypot(dx, dy) > INNER && Math.hypot(sx, sy) > r*.22f) main |= 1 << arrow(g, side(sx, sy));  // swiped out of the inner circle
+                if (Math.hypot(sx, sy) > r*SWIPE) main |= 1 << arrow(g, side(sx, sy));  // arrows come from swipes only
                 return main;
             }
             float d = (float) Math.hypot(dx, dy);
@@ -243,10 +243,9 @@ public class Main extends Activity {
                     owner.put(id, g);
                     if (edit) { selected = g; downX = x; downY = y; buzz(); }
                     else {
-                        float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
                         requestUnbufferedDispatch(e);
                         if (g > 0) { trail.clear(); point(x, y, id); }
-                        start.put(id, new float[]{x, y, g > 0 && Math.hypot(dx, dy) > rad(g)*INNER ? side(dx, dy) : -1});
+                        start.put(id, new float[]{x, y});
                         set(id, controls(id, g, x, y));
                     }
                 }
