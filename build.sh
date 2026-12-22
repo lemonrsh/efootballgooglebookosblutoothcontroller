@@ -4,8 +4,8 @@ set -e
 cd "$(dirname "$0")"
 J=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
 rm -rf build && mkdir -p build/stubs build/classes
-# stubs: compile-time only stand-ins for Bluetooth HID classes (API 28), not packaged in the APK
-javac --release 8 -Xlint:-options -d build/stubs -cp "$J" stub/android/bluetooth/*.java
+# stubs: compile-time only stand-ins for newer Android classes (API 26 and 28), not packaged in the APK
+javac --release 8 -Xlint:-options -d build/stubs -cp "$J" stub/android/*/*.java
 javac -encoding utf8 --release 8 -Xlint:-options -nowarn -d build/classes -cp "build/stubs:$J" src/com/pad/kb/*.java
 dalvik-exchange --dex --output=build/classes.dex build/classes
 # -0 arsc: Android 11+ refuses to install apps whose resources.arsc is compressed
