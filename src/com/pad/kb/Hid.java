@@ -31,7 +31,7 @@ public class Hid extends Service {
         me = this;
         notice();
         bt = BluetoothAdapter.getDefaultAdapter();
-        if (bt == null || !bt.isEnabled()) { say("Turn Bluetooth on, then tap EXIT and reopen"); return; }
+        if (bt == null || !bt.isEnabled()) { say("Turn Bluetooth on, then hold EXIT and reopen"); return; }
         boolean ok = bt.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
             public void onServiceConnected(int profile, BluetoothProfile p) { register((BluetoothHidDevice) p); }
             public void onServiceDisconnected(int profile) { hid = null; host = null; say("Bluetooth service stopped"); }
@@ -63,7 +63,7 @@ public class Hid extends Service {
             null, null, ex, new BluetoothHidDevice.Callback() {
                 public void onAppStatusChanged(BluetoothDevice dev, boolean reg) {
                     if (closed) return;
-                    say(reg ? "Ready. Tap PAIR or CONNECT" : "Not registered. Tap EXIT and reopen");
+                    say(reg ? "Ready. Tap PAIR or CONNECT" : "Not registered. Hold EXIT and reopen");
                     if (reg) reconnect();
                 }
                 public void onConnectionStateChanged(BluetoothDevice dev, int state) {

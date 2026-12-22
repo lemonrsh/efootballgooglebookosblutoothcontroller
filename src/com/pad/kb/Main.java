@@ -64,16 +64,22 @@ public class Main extends Activity {
         final Paint p = new Paint(1);
         final Vibrator vib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         final android.util.SparseArray<Swipe> swipes = new android.util.SparseArray<Swipe>(); // pointer -> its swipe
-        final Runnable[] lift = new Runnable[5]; // per button: pending release of a flicked arrow
+        final Runnable[] lift = new Runnable[5]; // per button: pending release of its keys
+        final Swipe[] left = new Swipe[5];       // per button: the finger that left last
+        final boolean[] mute = new boolean[85];  // keys to leave out of the next report
+        Runnable press; int pressId, pressTool = -1; String hint;   // long press on a tool
         final java.util.ArrayList<float[]> trail = new java.util.ArrayList<float[]>(); // x, y, time, pointer
         final byte[] sent = new byte[8];
         static final int TRAIL_MS = 220;
         static final float INNER = .62f; // inner circle of a button; in edit mode, tapping outside it picks an arrow
-        static final float REACH = 1.15f; // buttons also accept touches slightly outside their edge
+        static final float REACH = 1.15f, STICK_REACH = 1.3f; // controls also accept touches slightly outside their edge
         // swipe distances, in button radii
-        static final float FLICK = .28f; // quick movement that counts as a swipe
+        static final float FLICK = .32f; // quick movement that counts as a swipe
         static final float DRAG = .5f;   // slow movement that counts as a swipe, or a turn to another arrow
         static final int FOLLOW_MS = 150; // how fast the reference point follows the finger, so slow drift is ignored
+        static final int DRAG_MS = 1000; // slow swipes count only this long after landing, so a wandering thumb is ignored
+        static final int DROP_MS = 25;   // a finger back this soon never really left: the screen lost it for a moment
+        static final int LONG_MS = 500;  // EDIT and EXIT need a long press, so a stray touch cannot stop a match
         static final int HOLD_MS = 50;   // an arrow stays pressed at least this long, so the game sees fast flicks
         // vibration levels 0 (off) to 5: phones that cannot vary the strength still get a longer pulse
         final int[] BUZZ_MS = {0, 20, 30, 40, 55, 75}, BUZZ_AMP = {0, 90, 150, 255, 255, 255};
@@ -172,11 +178,11 @@ public class Main extends Activity {
             }
             drawTrail(c);
             for (int i = 0; i < toolCount(); i++) {
-                p.setColor(i == 0 && edit ? 0xFFB58900 : 0xAA000000);
+                p.setColor(i == 0 && edit || i == pressTool ? 0xFFB58900 : 0xAA000000);
                 c.drawRoundRect(new RectF(toolX(i) - toolW(), h*.02f, toolX(i) + toolW(), h*.11f), 12, 12, p);
                 text(c, i == 0 && edit ? "DONE" : tools[i], toolX(i), h*.065f, toolW()*.36f);
             }
-            text(c, edit ? "Tap to select, tap again to change key, drag to move" : Hid.status, getWidth()/2f, h*.17f, h*.038f);
+            text(c, edit ? "Tap to select, tap again to change key, drag to move" : hint != null ? hint : Hid.status, getWidth()/2f, h*.17f, h*.038f);
             if (edit) text(c, (selected == 0 ? "Joystick" : label[selected + 3]) + " vibration: " + (vibe[selected] == 0 ? "OFF" : vibe[selected]*20 + "%"), getWidth()/2f, h*.23f, h*.042f);
         }
 
@@ -227,10 +233,10 @@ public class Main extends Activity {
             }).show();
         }
         int hit(float x, float y) {
-            int best = -1; double near = REACH;
+            int best = -1; double near = 9;
             for (int g = 4; g >= 0; g--) {
                 double d = Math.hypot(x - pos[g][0]*getWidth(), y - pos[g][1]*getHeight()) / rad(g);
-                if (d <= (g == 0 ? 1 : REACH) && d < near) { best = g; near = d; }
+                if (d <= (g == 0 ? STICK_REACH : REACH) && d < near) { best = g; near = d; }
             }
             return best;
         }
@@ -239,8 +245,9 @@ public class Main extends Activity {
             final float sx, sy, r;       // where the finger landed, button radius
             float ax, ay, px, py;        // reference point, previous finger position
             long t, since;               // time of the previous position, time the arrow was pressed
+            final long began;
             int dir = -1;
-            Swipe(float x, float y, float r, long t) { sx = ax = px = x; sy = ay = py = y; this.r = r; this.t = t; }
+            Swipe(float x, float y, float r, long t) { sx = ax = px = x; sy = ay = py = y; this.r = r; this.t = began = t; }
             void move(float x, float y, long now, boolean up) {
                 float k = 1 - (float) Math.exp(-Math.max(0, now - t) / (float) FOLLOW_MS);
                 ax += (px - ax)*k; ay += (py - ay)*k;
@@ -248,7 +255,7 @@ public class Main extends Activity {
                 float dx = x - ax, dy = y - ay;
                 double d = Math.hypot(dx, dy);
                 if (dir < 0) {
-                    if (d < r*FLICK) { dx = x - sx; dy = y - sy; d = Math.hypot(dx, dy); if (d < r*DRAG) return; }
+                    if (d < r*FLICK) { dx = x - sx; dy = y - sy; d = Math.hypot(dx, dy); if (d < r*DRAG || now - began > DRAG_MS) return; }
                     if (!clear(dx, dy) && d < r*DRAG && !up) return;   // diagonal so far: wait for a clearer direction
                 } else if (d < r*DRAG || !clear(dx, dy) || side(dx, dy) == dir) return;
                 dir = side(dx, dy); since = now; ax = x; ay = y;
@@ -275,9 +282,22 @@ public class Main extends Activity {
             if (d < .15f) return 0;
             return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 << 9 : 1 << 11) : (dy < 0 ? 1 << 8 : 1 << 10);
         }
+        boolean isDown(int k) {
+            if (k == 83 || k == 84) return (sent[0] & (k == 83 ? 1 : 2)) != 0;
+            for (int j = 2; j < 8; j++) if (k != 0 && sent[j] == (byte) k) return true;
+            return false;
+        }
         void set(int id, int m) {
             if ((m & ~held.get(id)) != 0) buzz(vibe[owner.get(id)]);
+            int added = m & ~mask();
+            boolean again = false;
+            for (int i = 0; i < key.length; i++)
+                if ((added >> i & 1) != 0 && isDown(key[i])) again = mute[key[i]] = true;
             held.put(id, m);
+            if (again) {   // another control already holds this key: release it briefly so it counts as a new press
+                send();
+                java.util.Arrays.fill(mute, false);
+            }
         }
 
         public boolean onTouchEvent(MotionEvent e) {
@@ -285,7 +305,10 @@ public class Main extends Activity {
             float x = e.getX(i), y = e.getY(i);
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 for (int t = 0; t < toolCount(); t++)
-                    if (Math.abs(x - toolX(t)) < toolW() && y < getHeight()*.13f) { if (t != 6 && t != 7) buzz(NORMAL); tool(t); invalidate(); return true; }
+                    if (Math.abs(x - toolX(t)) < toolW() && y < getHeight()*.13f) {
+                        if (t == 3 || t == 0 && !edit) { longPress(t, id); invalidate(); return true; }
+                        if (t != 6 && t != 7) buzz(NORMAL); tool(t); invalidate(); return true;
+                    }
                 int g = hit(x, y);
                 if (g >= 0) {
                     owner.put(id, g);
@@ -294,12 +317,27 @@ public class Main extends Activity {
                         requestUnbufferedDispatch(e);
                         if (g > 0) {
                             trail.clear(); point(x, y, id);
-                            if (lift[g] != null) { removeCallbacks(lift[g]); lift[g].run(); }
-                            swipes.put(id, new Swipe(x, y, rad(g), e.getEventTime()));
+                            Swipe s = left[g];
+                            if (lift[g] != null && e.getEventTime() - s.t <= DROP_MS && Math.hypot(x - s.px, y - s.py) < s.r*DRAG) {
+                                removeCallbacks(lift[g]); lift[g] = null;       // same touch: carry on without a new press
+                                held.put(id, held.get(100 + g)); held.delete(100 + g);
+                                s.move(x, y, e.getEventTime(), false);
+                            } else {
+                                if (lift[g] != null) { removeCallbacks(lift[g]); lift[g].run(); }
+                                s = new Swipe(x, y, rad(g), e.getEventTime());
+                            }
+                            swipes.put(id, s);
                         }
                         set(id, controls(id, g, x, y));
                     }
                 }
+            }
+            if (press != null) {
+                int k = e.findPointerIndex(pressId);
+                boolean off = k < 0 || Math.abs(e.getX(k) - toolX(pressTool)) > toolW() || e.getY(k) > getHeight()*.13f;
+                boolean up = id == pressId && (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP);
+                if (up) say("Hold " + tools[pressTool] + " to use it");
+                if (up || off || a == MotionEvent.ACTION_CANCEL) cancelPress();
             }
             if (edit) {
                 int g = owner.get(id, -1);
@@ -344,8 +382,8 @@ public class Main extends Activity {
                     if (g > 0 && s != null) {
                         s.move(x, y, e.getEventTime(), true);   // catch very quick flicks
                         set(id, controls(id, g, x, y)); send();
-                        long left = HOLD_MS - (e.getEventTime() - s.since);
-                        if (s.dir >= 0 && left > 0) linger(g, held.get(id), left);
+                        left[g] = s;
+                        linger(g, held.get(id), Math.max(DROP_MS, s.dir < 0 ? 0 : HOLD_MS - (e.getEventTime() - s.since)));
                     }
                     owner.delete(id); held.delete(id); swipes.delete(id);
                 }
@@ -357,17 +395,33 @@ public class Main extends Activity {
         }
         /* keep a button's keys down a little longer after the finger has left */
         void linger(final int g, int m, long ms) {
+            if (lift[g] != null) removeCallbacks(lift[g]);
             held.put(100 + g, m);
             lift[g] = new Runnable() { public void run() { lift[g] = null; held.delete(100 + g); send(); invalidate(); } };
             postDelayed(lift[g], ms);
         }
-        void reset() { swipes.clear(); owner.clear(); held.clear(); kx = ky = 0; send(); invalidate(); }
+        void longPress(final int t, int id) {
+            cancelPress();
+            pressTool = t; pressId = id;
+            press = new Runnable() { public void run() { press = null; pressTool = -1; buzz(NORMAL); tool(t); invalidate(); } };
+            postDelayed(press, LONG_MS);
+        }
+        void cancelPress() { if (press != null) removeCallbacks(press); press = null; pressTool = -1; }
+        void say(final String s) {
+            hint = s;
+            postDelayed(new Runnable() { public void run() { if (hint == s) { hint = null; invalidate(); } } }, 1500);
+        }
+        void reset() {
+            cancelPress();
+            for (int g = 1; g < 5; g++) if (lift[g] != null) { removeCallbacks(lift[g]); lift[g] = null; }
+            swipes.clear(); owner.clear(); held.clear(); kx = ky = 0; send(); invalidate();
+        }
         void send() {
             byte[] q = Hid.report;
             java.util.Arrays.fill(q, (byte) 0);
             int m = mask(), n = 2;
             for (int i = 0; i < key.length; i++) {
-                if ((m >> i & 1) == 0 || key[i] == 0) continue;
+                if ((m >> i & 1) == 0 || key[i] == 0 || mute[key[i]]) continue;
                 if (key[i] == 83) q[0] |= 1;
                 else if (key[i] == 84) q[0] |= 2;
                 else if (n < 8) {
