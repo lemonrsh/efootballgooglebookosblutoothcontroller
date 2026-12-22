@@ -115,6 +115,11 @@ public class Main extends Activity {
         void circle(Canvas c, float x, float y, float r, int col) {
             p.setColor(col); p.setAlpha(alpha); c.drawCircle(x, y, r, p);
         }
+        /* text size, reduced if needed so that s is no wider than max */
+        float fit(String s, float sz, float max) {
+            p.setTextSize(sz);
+            return Math.min(sz, sz * max / p.measureText(s));
+        }
         void text(Canvas c, String s, float x, float y, float sz) {
             p.setColor(Color.WHITE); p.setTextSize(sz); c.drawText(s, x, y + sz/3, p);
         }
@@ -156,12 +161,12 @@ public class Main extends Activity {
                     circle(c, x, y, r*(INNER - .04f), on ? 0xFF55C283 : 0xFF2F7D4C);
                     text(c, label[i], x, y - r*.05f, r*.24f);
                     text(c, keyName[key[i]], x, y + r*.29f, r*.18f);
-                    String[] icon = {"▲","◀","▼","▶"};
                     for (int d = 0; d < 4; d++) {
                         int k = arrow(g, d);
                         float ax = x + DX[d]*r*.79f, ay = y + DY[d]*r*.79f;
                         if ((m >> k & 1) != 0) circle(c, ax, ay, r*.17f, 0xFF2E9DFF);
-                        text(c, edit ? keyName[key[k]] : icon[d], ax, ay, r*(edit ? .16f : .25f));
+                        String s = key[k] == 42 ? "Bksp" : keyName[key[k]];   // the full name does not fit the ring
+                        text(c, s, ax, ay, fit(s, r*.17f, r*(DX[d] == 0 ? .7f : .4f)));
                     }
                 }
             }
