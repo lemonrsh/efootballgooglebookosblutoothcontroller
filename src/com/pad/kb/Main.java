@@ -1,0 +1,309 @@
+package com.pad.kb;
+import android.app.*;
+import android.bluetooth.*;
+import android.content.*;
+import android.graphics.*;
+import android.os.*;
+import android.util.SparseIntArray;
+import android.view.*;
+
+public class Main extends Activity {
+    Pad pad;
+    public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        pad = new Pad(this);
+        setContentView(pad);
+        startService(new Intent(this, Hid.class));
+    }
+    protected void onResume() {
+        super.onResume(); full();
+        Hid.ui = new Runnable() { public void run() { pad.invalidate(); } };
+        pad.invalidate();
+    }
+    protected void onPause() { pad.reset(); Hid.ui = null; super.onPause(); }
+    public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) full(); else pad.reset(); }
+    public void onBackPressed() { moveTaskToBack(true); }
+    void full() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+    void pair() {
+        Intent i = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
+        i.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120);
+        startActivity(i);
+    }
+    void connect() {
+        final Hid s = Hid.me;
+        if (s == null || s.hid == null) return;
+        final java.util.ArrayList<BluetoothDevice> l = new java.util.ArrayList<BluetoothDevice>(s.bt.getBondedDevices());
+        String[] n = new String[l.size()];
+        for (int i = 0; i < n.length; i++) n[i] = l.get(i).getName();
+        new AlertDialog.Builder(this).setTitle("Connect to").setItems(n, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) { if (s.hid != null) s.hid.connect(l.get(w)); }
+        }).show();
+    }
+
+    class Pad extends View {
+        // 0..3 joystick up/left/down/right, 4..7 buttons, 8..11 direction pad
+        final String[] label = {"Stick up","Stick left","Stick down","Stick right","Pass","Through","Dash","Clear","▲","◀","▼","▶",
+            "Pass up","Pass left","Pass down","Pass right","Through up","Through left","Through down","Through right",
+            "Dash up","Dash left","Dash down","Dash right","Clear up","Clear left","Clear down","Clear right"};
+        final int[] key = {26,4,22,7, 12,18,44,13, 82,80,81,79,
+            82,80,81,79, 82,80,81,79, 82,80,81,79, 82,80,81,79};
+        // movable groups: 0 joystick, 1..4 buttons, 5 direction pad
+        final float[][] pos = {{.17f,.67f},{.75f,.79f},{.775f,.51f},{.905f,.75f},{.905f,.45f},{-1f,-1f}};
+        final float[] size = {1,1,1,1,1,1};
+        final String[] keyName = new String[85];
+        final int[] codes;
+        final SharedPreferences sp = getSharedPreferences("layout2", 0);
+        final SparseIntArray owner = new SparseIntArray(); // pointer -> group
+        final SparseIntArray held = new SparseIntArray();  // pointer -> mask of controls
+        final Paint p = new Paint(1);
+        final Vibrator vib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        final android.util.SparseArray<float[]> start = new android.util.SparseArray<float[]>(); // pointer -> x, y, arrow
+        final java.util.ArrayList<float[]> trail = new java.util.ArrayList<float[]>(); // x, y, time, pointer
+        final byte[] sent = new byte[8];
+        static final int TRAIL_MS = 220;
+        int alpha, selected = 0; boolean edit; float kx, ky, downX, downY;
+
+        Pad(Context c) {
+            super(c);
+            for (int i = 0; i < 26; i++) keyName[4+i] = "" + (char) ('A'+i);
+            for (int i = 0; i < 10; i++) keyName[30+i] = "" + ((i+1) % 10);
+            String[] more = {"Enter","Esc","Backspace","Tab","Space"};
+            for (int i = 0; i < 5; i++) keyName[40+i] = more[i];
+            keyName[79] = "Right"; keyName[80] = "Left"; keyName[81] = "Down"; keyName[82] = "Up";
+            keyName[0] = "None"; keyName[83] = "Ctrl"; keyName[84] = "Shift";
+            int n = 0; for (String s : keyName) if (s != null) n++;
+            codes = new int[n]; n = 0;
+            for (int i = 0; i < keyName.length; i++) if (keyName[i] != null) codes[n++] = i;
+            alpha = sp.getInt("alpha", 220);
+            for (int i = 0; i < key.length; i++) key[i] = sp.getInt("k" + i, key[i]);
+            for (int g = 0; g < 5; g++) {
+                pos[g][0] = sp.getFloat("x" + g, pos[g][0]); pos[g][1] = sp.getFloat("y" + g, pos[g][1]);
+                size[g] = sp.getFloat("s" + g, 1);
+            }
+        }
+        void save() {
+            SharedPreferences.Editor e = sp.edit().putInt("alpha", alpha);
+            for (int i = 0; i < key.length; i++) e.putInt("k" + i, key[i]);
+            for (int g = 0; g < 5; g++) e.putFloat("x" + g, pos[g][0]).putFloat("y" + g, pos[g][1]).putFloat("s" + g, size[g]);
+            e.apply();
+        }
+        float rad(int g) { return getHeight() * (g == 0 ? .21f : g == 3 ? .135f : .118f) * size[g]; }
+        void circle(Canvas c, float x, float y, float r, int col) {
+            p.setColor(col); p.setAlpha(alpha); c.drawCircle(x, y, r, p);
+        }
+        void text(Canvas c, String s, float x, float y, float sz) {
+            p.setColor(Color.WHITE); p.setTextSize(sz); c.drawText(s, x, y + sz/3, p);
+        }
+        final int[] DX = {0,-1,0,1}, DY = {-1,0,1,0};
+        int arrow(int g, int d) { return 12 + (g-1)*4 + d; }
+        int side(float dx, float dy) { return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 : 3) : (dy < 0 ? 0 : 2); }
+        int mask() { int m = 0; for (int i = 0; i < held.size(); i++) m |= held.valueAt(i); return m; }
+        final String[] tools = {"EDIT","PAIR","CONNECT","EXIT","SIZE -","SIZE +","FADE","RESET"};
+        float toolX(int i) { return getWidth() * (.08f + .12f * i); }
+
+        protected void onDraw(Canvas c) {
+            int h = getHeight(), m = mask();
+            int w = getWidth();
+            for (int k = 0; k < 10; k++) {
+                p.setStyle(Paint.Style.FILL); p.setColor(k % 2 == 0 ? 0xFF2F7D2B : 0xFF2A7227);
+                c.drawRect(k*w/10f, 0, (k+1)*w/10f, h, p);
+            }
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(h*.006f); p.setColor(0x66FFFFFF);
+            c.drawLine(w/2f, 0, w/2f, h, p); c.drawCircle(w/2f, h*.55f, h*.22f, p); p.setStyle(Paint.Style.FILL);
+            p.setTextAlign(Paint.Align.CENTER); p.setFakeBoldText(true);
+            for (int g = 0; g < 5; g++) {
+                float x = pos[g][0]*w, y = pos[g][1]*h, r = rad(g);
+                if (edit && g == selected) circle(c, x, y, r*1.12f, 0xFFF2C230);
+                if (g == 0) {
+                    boolean touching = !edit && owner.indexOfValue(0) >= 0;
+                    float tx = x + (touching ? kx : 0)*r*.62f, ty = y + (touching ? ky : 0)*r*.62f;
+                    p.setColor(0x80000000); c.drawCircle(x, y, r, p);
+                    circle(c, tx, ty, r*.47f, 0xFFE8ECE8); circle(c, tx, ty, r*.27f, 0xFFFFFFFF);
+                    if (edit) for (int i = 0; i < 4; i++)
+                        text(c, keyName[key[i]], x + new int[]{0,-1,0,1}[i]*r*.75f, y + new int[]{-1,0,1,0}[i]*r*.75f, r*.17f);
+                } else {
+                    int i = g + 3;
+                    boolean on = (m >> i & 1) != 0;
+                    circle(c, x, y, r, on ? 0xFF7FD6A0 : 0xFF9FC7A6);
+                    circle(c, x, y, r*.95f, on ? 0xFF3FA66A : 0xFF1F5B35);
+                    text(c, label[i], x, y, r*.34f);
+                    text(c, keyName[key[i]], x, y + r*.42f, r*.2f);
+                    String[] icon = {"▲","◀","▼","▶"};
+                    for (int d = 0; d < 4; d++) {
+                        int k = arrow(g, d);
+                        float ax = x + DX[d]*r*.76f, ay = y + DY[d]*r*.76f;
+                        if ((m >> k & 1) != 0) circle(c, ax, ay, r*.24f, 0xFF2E9DFF);
+                        text(c, edit ? keyName[key[k]] : icon[d], ax, ay, r*(edit ? .18f : .27f));
+                    }
+                }
+            }
+            drawTrail(c);
+            for (int i = 0; i < (edit ? 8 : 4); i++) {
+                p.setColor(i == 0 && edit ? 0xFFB58900 : 0xAA000000);
+                c.drawRoundRect(new RectF(toolX(i) - h*.085f, h*.02f, toolX(i) + h*.085f, h*.11f), 12, 12, p);
+                text(c, i == 0 && edit ? "DONE" : tools[i], toolX(i), h*.065f, h*.033f);
+            }
+            text(c, edit ? "Tap to assign a key, drag to move" : Hid.status, getWidth()/2f, h*.17f, h*.038f);
+        }
+
+        void point(float x, float y, int id) {
+            trail.add(new float[]{x, y, SystemClock.uptimeMillis() % 1000000, id});
+        }
+        void drawTrail(Canvas c) {
+            float now = SystemClock.uptimeMillis() % 1000000;
+            for (int i = trail.size() - 1; i >= 0; i--) {
+                float age = now - trail.get(i)[2];
+                if (age > TRAIL_MS || age < 0) trail.remove(i);
+            }
+            p.setStrokeCap(Paint.Cap.ROUND);
+            for (int i = 0; i < trail.size(); i++) {
+                float[] a = trail.get(i);
+                for (int j = i - 1; j >= 0; j--) {          // join to the previous point of the same finger
+                    float[] b = trail.get(j);
+                    if (b[3] != a[3]) continue;
+                    float life = Math.max(0, 1 - (now - a[2]) / TRAIL_MS);
+                    p.setColor(Color.argb((int) (220 * life), 140, 235, 255));
+                    p.setStrokeWidth(getHeight() * .045f * life);
+                    c.drawLine(b[0], b[1], a[0], a[1], p);
+                    break;
+                }
+            }
+            if (!trail.isEmpty()) postInvalidateOnAnimation();
+        }
+
+        void tool(int i) {
+            if (i == 0) { reset(); edit = !edit; if (!edit) save(); }
+            else if (i == 1) pair();
+            else if (i == 2) connect();
+            else if (i == 3) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
+            else if (i == 4) size[selected] = Math.max(.6f, size[selected] - .1f);
+            else if (i == 5) size[selected] = Math.min(1.6f, size[selected] + .1f);
+            else if (i == 6) alpha = alpha <= 100 ? 255 : alpha - 40;
+            else { sp.edit().clear().apply(); edit = false; recreate(); }
+        }
+        void assign(final int i) {
+            String[] n = new String[codes.length];
+            for (int k = 0; k < n.length; k++) n[k] = keyName[codes[k]];
+            new AlertDialog.Builder(Main.this).setTitle("Key for " + label[i]).setItems(n, new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { key[i] = codes[w]; save(); invalidate(); }
+            }).show();
+        }
+        int hit(float x, float y) {
+            for (int g = 4; g >= 0; g--)
+                if (Math.hypot(x - pos[g][0]*getWidth(), y - pos[g][1]*getHeight()) <= rad(g)) return g;
+            return -1;
+        }
+        /* which controls a finger on group g is pressing */
+        int controls(int id, int g, float x, float y) {
+            float r = rad(g), dx = (x - pos[g][0]*getWidth())/r, dy = (y - pos[g][1]*getHeight())/r;
+            if (g >= 1 && g <= 4) {
+                float[] st = start.get(id);
+                if (st == null) return 0;
+                if (st[2] >= 0) return 1 << arrow(g, (int) st[2]);   // tapped an arrow icon
+                int main = 1 << (g + 3);
+                float sx = x - st[0], sy = y - st[1];
+                if (Math.hypot(sx, sy) > r*.22f) main |= 1 << arrow(g, side(sx, sy));  // swipe
+                return main;
+            }
+            float d = (float) Math.hypot(dx, dy);
+            if (g == 0) {
+                if (d > 1) { dx /= d; dy /= d; }
+                kx = dx; ky = dy;
+                return (dy < -.35f ? 1 : 0) | (dx < -.35f ? 2 : 0) | (dy > .35f ? 4 : 0) | (dx > .35f ? 8 : 0);
+            }
+            if (d < .15f) return 0;
+            return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 << 9 : 1 << 11) : (dy < 0 ? 1 << 8 : 1 << 10);
+        }
+        void set(int id, int m) {
+            if ((m & ~held.get(id)) != 0) vib.vibrate(15);
+            held.put(id, m);
+        }
+
+        public boolean onTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked(), i = e.getActionIndex(), id = e.getPointerId(i);
+            float x = e.getX(i), y = e.getY(i);
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                for (int t = 0; t < (edit ? 8 : 4); t++)
+                    if (Math.abs(x - toolX(t)) < getHeight()*.085f && y < getHeight()*.13f) { vib.vibrate(15); tool(t); invalidate(); return true; }
+                int g = hit(x, y);
+                if (g >= 0) {
+                    owner.put(id, g);
+                    if (edit) { selected = g; downX = x; downY = y; vib.vibrate(15); }
+                    else {
+                        float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
+                        requestUnbufferedDispatch(e);
+                        if (g > 0) { trail.clear(); point(x, y, id); }
+                        start.put(id, new float[]{x, y, g > 0 && Math.hypot(dx, dy) > rad(g)*.55f ? side(dx, dy) : -1});
+                        set(id, controls(id, g, x, y));
+                    }
+                }
+            }
+            if (edit) {
+                int g = owner.get(id, -1);
+                if (g >= 0) {
+                    boolean moved = Math.hypot(x - downX, y - downY) > 20;
+                    if (a == MotionEvent.ACTION_MOVE && moved) { pos[g][0] = x/getWidth(); pos[g][1] = y/getHeight(); downX = downY = -999; }
+                    if (a == MotionEvent.ACTION_UP) {
+                        if (!moved && downX >= 0) {
+                            if (g >= 1 && g <= 4) {
+                                float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
+                                assign(Math.hypot(dx, dy) > rad(g)*.55f ? arrow(g, side(dx, dy)) : g + 3);
+                            }
+                            else {
+                                float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
+                                int d = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 : 3) : (dy < 0 ? 0 : 2);
+                                assign((g == 0 ? 0 : 8) + d);
+                            }
+                        }
+                        save();
+                    }
+                }
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP || a == MotionEvent.ACTION_CANCEL) owner.delete(id);
+            } else {
+                if (a == MotionEvent.ACTION_MOVE)
+                    for (int k = 0; k < e.getPointerCount(); k++) {
+                        int g = owner.get(e.getPointerId(k), -1);
+                        if (g > 0) {
+                            for (int h = 0; h < e.getHistorySize(); h++) point(e.getHistoricalX(k, h), e.getHistoricalY(k, h), e.getPointerId(k));
+                            point(e.getX(k), e.getY(k), e.getPointerId(k));
+                        }
+                        if (g >= 0) set(e.getPointerId(k), controls(e.getPointerId(k), g, e.getX(k), e.getY(k)));
+                    }
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
+                    int g = owner.get(id, -1);
+                    if (g > 0) { set(id, controls(id, g, x, y)); send(); }  // catch very quick flicks
+                    owner.delete(id); held.delete(id); start.delete(id);
+                }
+                if (a == MotionEvent.ACTION_CANCEL) reset();
+                send();
+            }
+            invalidate();
+            return true;
+        }
+        void reset() { start.clear(); owner.clear(); held.clear(); kx = ky = 0; send(); invalidate(); }
+        void send() {
+            byte[] q = Hid.report;
+            java.util.Arrays.fill(q, (byte) 0);
+            int m = mask(), n = 2;
+            for (int i = 0; i < key.length; i++) {
+                if ((m >> i & 1) == 0 || key[i] == 0) continue;
+                if (key[i] == 83) q[0] |= 1;
+                else if (key[i] == 84) q[0] |= 2;
+                else if (n < 8) {
+                    boolean dup = false;
+                    for (int j = 2; j < n; j++) dup |= q[j] == (byte) key[i];
+                    if (!dup) q[n++] = (byte) key[i];
+                }
+            }
+            if (Hid.me != null && !java.util.Arrays.equals(q, sent)) {   // only send changes, so nothing queues up
+                System.arraycopy(q, 0, sent, 0, 8);
+                Hid.me.send();
+            }
+        }
+    }
+}
