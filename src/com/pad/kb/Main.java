@@ -75,10 +75,13 @@ public class Main extends Activity {
         static final float DRAG = .5f;   // slow movement that counts as a swipe, or a turn to another arrow
         static final int FOLLOW_MS = 150; // how fast the reference point follows the finger, so slow drift is ignored
         static final int HOLD_MS = 50;   // an arrow stays pressed at least this long, so the game sees fast flicks
-        static final int BUZZ_MS = 40;   // shorter pulses end before many phone motors have started moving
+        // vibration levels 0 (off) to 5: phones that cannot vary the strength still get a longer pulse
+        final int[] BUZZ_MS = {0, 20, 30, 40, 55, 75}, BUZZ_AMP = {0, 90, 150, 255, 255, 255};
+        static final int NORMAL = 3;
+        final int[] vibe = {NORMAL, NORMAL, NORMAL, NORMAL, NORMAL}; // level of each group
         // untagged short pulses count as touch feedback and are dropped when that system setting is off
         final AudioAttributes buzzType = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build();
-        int alpha, selected = 0; boolean edit; float kx, ky, downX, downY;
+        int alpha, selected = 0; boolean edit, fresh; float kx, ky, downX, downY;
 
         Pad(Context c) {
             super(c);
@@ -96,16 +99,19 @@ public class Main extends Activity {
             for (int g = 0; g < 5; g++) {
                 pos[g][0] = sp.getFloat("x" + g, pos[g][0]); pos[g][1] = sp.getFloat("y" + g, pos[g][1]);
                 size[g] = sp.getFloat("s" + g, 1);
+                vibe[g] = sp.getInt("v" + g, NORMAL);
             }
         }
         void save() {
             SharedPreferences.Editor e = sp.edit().putInt("alpha", alpha);
             for (int i = 0; i < key.length; i++) e.putInt("k" + i, key[i]);
-            for (int g = 0; g < 5; g++) e.putFloat("x" + g, pos[g][0]).putFloat("y" + g, pos[g][1]).putFloat("s" + g, size[g]);
+            for (int g = 0; g < 5; g++) e.putFloat("x" + g, pos[g][0]).putFloat("y" + g, pos[g][1]).putFloat("s" + g, size[g]).putInt("v" + g, vibe[g]);
             e.apply();
         }
         float rad(int g) { return getHeight() * (g == 0 ? .21f : g == 3 ? .135f : .118f) * size[g]; }
-        void buzz() { vib.vibrate(BUZZ_MS, buzzType); }
+        void buzz(int level) {
+            if (level > 0) vib.vibrate(VibrationEffect.createOneShot(BUZZ_MS[level], BUZZ_AMP[level]), buzzType);
+        }
         void circle(Canvas c, float x, float y, float r, int col) {
             p.setColor(col); p.setAlpha(alpha); c.drawCircle(x, y, r, p);
         }
@@ -116,8 +122,10 @@ public class Main extends Activity {
         int arrow(int g, int d) { return 12 + (g-1)*4 + d; }
         int side(float dx, float dy) { return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 : 3) : (dy < 0 ? 0 : 2); }
         int mask() { int m = 0; for (int i = 0; i < held.size(); i++) m |= held.valueAt(i); return m; }
-        final String[] tools = {"EDIT","PAIR","CONNECT","EXIT","SIZE -","SIZE +","FADE","RESET"};
-        float toolX(int i) { return getWidth() * (.08f + .12f * i); }
+        final String[] tools = {"EDIT","PAIR","CONNECT","EXIT","SIZE -","SIZE +","VIBE -","VIBE +","FADE","RESET"};
+        float toolX(int i) { return getWidth() * (.055f + .099f * i); }
+        float toolW() { return Math.min(getHeight() * .085f, getWidth() * .046f); }   // half the width of a tool
+        int toolCount() { return edit ? tools.length : 4; }
 
         protected void onDraw(Canvas c) {
             int h = getHeight(), m = mask();
@@ -158,12 +166,13 @@ public class Main extends Activity {
                 }
             }
             drawTrail(c);
-            for (int i = 0; i < (edit ? 8 : 4); i++) {
+            for (int i = 0; i < toolCount(); i++) {
                 p.setColor(i == 0 && edit ? 0xFFB58900 : 0xAA000000);
-                c.drawRoundRect(new RectF(toolX(i) - h*.085f, h*.02f, toolX(i) + h*.085f, h*.11f), 12, 12, p);
-                text(c, i == 0 && edit ? "DONE" : tools[i], toolX(i), h*.065f, h*.033f);
+                c.drawRoundRect(new RectF(toolX(i) - toolW(), h*.02f, toolX(i) + toolW(), h*.11f), 12, 12, p);
+                text(c, i == 0 && edit ? "DONE" : tools[i], toolX(i), h*.065f, toolW()*.36f);
             }
-            text(c, edit ? "Tap to assign a key, drag to move" : Hid.status, getWidth()/2f, h*.17f, h*.038f);
+            text(c, edit ? "Tap to select, tap again to change key, drag to move" : Hid.status, getWidth()/2f, h*.17f, h*.038f);
+            if (edit) text(c, (selected == 0 ? "Joystick" : label[selected + 3]) + " vibration: " + (vibe[selected] == 0 ? "OFF" : vibe[selected]*20 + "%"), getWidth()/2f, h*.23f, h*.042f);
         }
 
         void point(float x, float y, int id) {
@@ -198,7 +207,11 @@ public class Main extends Activity {
             else if (i == 3) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
             else if (i == 4) size[selected] = Math.max(.6f, size[selected] - .1f);
             else if (i == 5) size[selected] = Math.min(1.6f, size[selected] + .1f);
-            else if (i == 6) alpha = alpha <= 100 ? 255 : alpha - 40;
+            else if (i == 6 || i == 7) {
+                vibe[selected] = Math.max(0, Math.min(5, vibe[selected] + (i == 6 ? -1 : 1)));
+                buzz(vibe[selected]); save();   // feel the new level
+            }
+            else if (i == 8) alpha = alpha <= 100 ? 255 : alpha - 40;
             else { sp.edit().clear().apply(); edit = false; recreate(); }
         }
         void assign(final int i) {
@@ -258,7 +271,7 @@ public class Main extends Activity {
             return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 << 9 : 1 << 11) : (dy < 0 ? 1 << 8 : 1 << 10);
         }
         void set(int id, int m) {
-            if ((m & ~held.get(id)) != 0) buzz();
+            if ((m & ~held.get(id)) != 0) buzz(vibe[owner.get(id)]);
             held.put(id, m);
         }
 
@@ -266,12 +279,12 @@ public class Main extends Activity {
             int a = e.getActionMasked(), i = e.getActionIndex(), id = e.getPointerId(i);
             float x = e.getX(i), y = e.getY(i);
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
-                for (int t = 0; t < (edit ? 8 : 4); t++)
-                    if (Math.abs(x - toolX(t)) < getHeight()*.085f && y < getHeight()*.13f) { buzz(); tool(t); invalidate(); return true; }
+                for (int t = 0; t < toolCount(); t++)
+                    if (Math.abs(x - toolX(t)) < toolW() && y < getHeight()*.13f) { if (t != 6 && t != 7) buzz(NORMAL); tool(t); invalidate(); return true; }
                 int g = hit(x, y);
                 if (g >= 0) {
                     owner.put(id, g);
-                    if (edit) { selected = g; downX = x; downY = y; buzz(); }
+                    if (edit) { fresh = selected != g; selected = g; downX = x; downY = y; buzz(vibe[g]); }
                     else {
                         requestUnbufferedDispatch(e);
                         if (g > 0) {
@@ -289,7 +302,7 @@ public class Main extends Activity {
                     boolean moved = Math.hypot(x - downX, y - downY) > 20;
                     if (a == MotionEvent.ACTION_MOVE && moved) { pos[g][0] = x/getWidth(); pos[g][1] = y/getHeight(); downX = downY = -999; }
                     if (a == MotionEvent.ACTION_UP) {
-                        if (!moved && downX >= 0) {
+                        if (!moved && downX >= 0 && !fresh) {
                             if (g >= 1 && g <= 4) {
                                 float dx = x - pos[g][0]*getWidth(), dy = y - pos[g][1]*getHeight();
                                 assign(Math.hypot(dx, dy) > rad(g)*INNER ? arrow(g, side(dx, dy)) : g + 3);

@@ -6,8 +6,8 @@ Unofficial; not affiliated with or endorsed by Konami.
 ## Features
 - Joystick (W A S D) and four buttons: Pass, Through, Dash, Clear
 - Tap anywhere on a button for its main key only; a short swipe adds the arrow key for that direction, held until you lift; swipe another way to change it
-- Edit mode: reassign keys, move and resize controls, change transparency
-- 40 ms vibration and swipe trail
+- Edit mode: reassign keys, move and resize controls, change transparency (tap a control to select it, tap again to change its key)
+- Swipe trail, and vibration with its own strength for each button and the joystick (VIBE - / VIBE + in edit mode)
 
 ## Requirements
 Android 9 or newer, on a phone that supports the Bluetooth HID Device profile.
