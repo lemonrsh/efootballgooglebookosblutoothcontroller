@@ -19,13 +19,22 @@ jobs:
           sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 default-jdk-headless
       - name: Build and verify both APKs
         run: |
-          ./build.sh
-          ./receiver-app/build.sh
-          apksigner verify --print-certs build/efootball-google-book-controller.apk
-          apksigner verify --print-certs receiver-app/build/efootball-wifi-receiver.apk
-          aapt dump badging build/efootball-google-book-controller.apk | head -n 5
-          aapt dump badging receiver-app/build/efootball-wifi-receiver.apk | head -n 5
-          sha256sum build/efootball-google-book-controller.apk receiver-app/build/efootball-wifi-receiver.apk
+          set +e
+          {
+            ./build.sh &&
+            ./receiver-app/build.sh &&
+            apksigner verify --print-certs build/efootball-google-book-controller.apk &&
+            apksigner verify --print-certs receiver-app/build/efootball-wifi-receiver.apk &&
+            aapt dump badging build/efootball-google-book-controller.apk | head -n 5 &&
+            aapt dump badging receiver-app/build/efootball-wifi-receiver.apk | head -n 5 &&
+            sha256sum build/efootball-google-book-controller.apk receiver-app/build/efootball-wifi-receiver.apk
+          } > /tmp/b.log 2>&1
+          rc=$?
+          cat /tmp/b.log
+          if [ $rc -ne 0 ]; then
+            echo "::error::$(tail -n 30 /tmp/b.log | tr '\n' ';')"
+            exit $rc
+          fi
       - name: Test Daemon UHID structs and protocol
         run: |
           cat > /tmp/DaemonTest.java <<'EOF'
