@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pad.kb" android:versionCode="13" android:versionName="3.9">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.pad.kb" android:versionCode="14" android:versionName="4.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="30"/>
     <uses-permission android:name="android.permission.BLUETOOTH"/>
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <application android:label="Efootball Google book controller" android:icon="@mipmap/ic_launcher">
