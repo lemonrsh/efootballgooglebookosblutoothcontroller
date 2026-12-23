@@ -49,7 +49,7 @@ public class Daemon {
             int[] tail = {0x05,0x0D, 0x09,0x54, 0x15,0x00, 0x25,0x05, 0x75,0x08, 0x95,0x01, 0x81,0x02, 0xC0};
             for (int v : tail) o.write(v);
             return o.toByteArray();
-        } catch (IOException e) { throw new RuntimeException(e); }
+        } catch (Exception e) { throw new RuntimeException(e); }
     }
 
     static byte[] zeroTouch() {
