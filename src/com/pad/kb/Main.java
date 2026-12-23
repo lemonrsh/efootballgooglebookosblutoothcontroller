@@ -64,6 +64,7 @@ public class Main extends Activity {
         final Paint p = new Paint(1);
         final Vibrator vib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         final android.util.SparseArray<Swipe> swipes = new android.util.SparseArray<Swipe>(); // pointer -> its swipe
+        final android.util.SparseArray<Runnable> waits = new android.util.SparseArray<Runnable>(); // pointer -> pending main key hold
         final Runnable[] lift = new Runnable[5]; // per button: pending release of its keys
         final Swipe[] left = new Swipe[5];       // per button: the finger that left last
         final boolean[] mute = new boolean[85];  // keys to leave out of the next report
@@ -80,7 +81,8 @@ public class Main extends Activity {
         static final int DRAG_MS = 1000; // slow swipes count only this long after landing, so a wandering thumb is ignored
         static final int DROP_MS = 25;   // a finger back this soon never really left: the screen lost it for a moment
         static final int LONG_MS = 500;  // EDIT and EXIT need a long press, so a stray touch cannot stop a match
-        static final int HOLD_MS = 50;   // an arrow stays pressed at least this long, so the game sees fast flicks
+        static final int HOLD_MS = 50;   // a tap or arrow stays pressed at least this long, so the game sees it
+        static final int TAP_MS = 120;   // wait briefly before sending a button's main key, so a swipe sends only its arrow
         // vibration levels 0 (off) to 5: phones that cannot vary the strength still get a longer pulse
         final int[] BUZZ_MS = {0, 20, 30, 40, 55, 75}, BUZZ_AMP = {0, 90, 150, 255, 255, 255};
         static final int NORMAL = 3;
@@ -247,6 +249,7 @@ public class Main extends Activity {
             long t, since;               // time of the previous position, time the arrow was pressed
             final long began;
             int dir = -1;
+            boolean main;                // true once the button's main key has been sent by a hold or tap
             Swipe(float x, float y, float r, long t) { sx = ax = px = x; sy = ay = py = y; this.r = r; this.t = began = t; }
             void move(float x, float y, long now, boolean up) {
                 float k = 1 - (float) Math.exp(-Math.max(0, now - t) / (float) FOLLOW_MS);
@@ -271,7 +274,8 @@ public class Main extends Activity {
             if (g >= 1 && g <= 4) {
                 Swipe s = swipes.get(id);
                 if (s == null) return 0;
-                return 1 << (g + 3) | (s.dir >= 0 ? 1 << arrow(g, s.dir) : 0);  // arrows come from swipes only
+                if (s.dir >= 0) return 1 << arrow(g, s.dir);  // swiping sends only the arrow, replacing the main key if held
+                return s.main ? 1 << (g + 3) : 0;              // main key waits for tap lift or hold timer
             }
             float d = (float) Math.hypot(dx, dy);
             if (g == 0) {
@@ -325,6 +329,7 @@ public class Main extends Activity {
                             } else {
                                 if (lift[g] != null) { removeCallbacks(lift[g]); lift[g].run(); }
                                 s = new Swipe(x, y, rad(g), e.getEventTime());
+                                waitHold(id, g, s);
                             }
                             swipes.put(id, s);
                         }
@@ -363,27 +368,34 @@ public class Main extends Activity {
             } else {
                 if (a == MotionEvent.ACTION_MOVE)
                     for (int k = 0; k < e.getPointerCount(); k++) {
-                        int g = owner.get(e.getPointerId(k), -1);
+                        int pid = e.getPointerId(k), g = owner.get(pid, -1);
                         if (g > 0) {
-                            Swipe s = swipes.get(e.getPointerId(k));
+                            Swipe s = swipes.get(pid);
                             for (int h = 0; h < e.getHistorySize(); h++) {
                                 float hx = e.getHistoricalX(k, h), hy = e.getHistoricalY(k, h);
-                                point(hx, hy, e.getPointerId(k));
+                                point(hx, hy, pid);
                                 if (s != null) s.move(hx, hy, e.getHistoricalEventTime(h), false);
                             }
-                            point(e.getX(k), e.getY(k), e.getPointerId(k));
-                            if (s != null) s.move(e.getX(k), e.getY(k), e.getEventTime(), false);
+                            point(e.getX(k), e.getY(k), pid);
+                            if (s != null) {
+                                s.move(e.getX(k), e.getY(k), e.getEventTime(), false);
+                                if (s.dir >= 0) cancelWait(pid);
+                            }
                         }
-                        if (g >= 0) set(e.getPointerId(k), controls(e.getPointerId(k), g, e.getX(k), e.getY(k)));
+                        if (g >= 0) set(pid, controls(pid, g, e.getX(k), e.getY(k)));
                     }
                 if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
                     int g = owner.get(id, -1);
                     Swipe s = swipes.get(id);
+                    cancelWait(id);
                     if (g > 0 && s != null) {
                         s.move(x, y, e.getEventTime(), true);   // catch very quick flicks
+                        boolean tap = s.dir < 0 && !s.main;
+                        if (tap) s.main = true;                 // quick tap: send the main key on lift
                         set(id, controls(id, g, x, y)); send();
                         left[g] = s;
-                        linger(g, held.get(id), Math.max(DROP_MS, s.dir < 0 ? 0 : HOLD_MS - (e.getEventTime() - s.since)));
+                        long hold = tap ? HOLD_MS : s.dir < 0 ? 0 : HOLD_MS - (e.getEventTime() - s.since);
+                        linger(g, held.get(id), Math.max(DROP_MS, hold));
                     }
                     owner.delete(id); held.delete(id); swipes.delete(id);
                 }
@@ -392,6 +404,24 @@ public class Main extends Activity {
             }
             invalidate();
             return true;
+        }
+        /* wait briefly before sending a button's main key, so swiping sends only its arrow */
+        void waitHold(final int id, final int g, final Swipe s) {
+            cancelWait(id);
+            Runnable r = new Runnable() {
+                public void run() {
+                    waits.delete(id);
+                    if (edit || swipes.get(id) != s || owner.get(id, -1) != g || s.dir >= 0) return;
+                    s.main = true;
+                    set(id, controls(id, g, s.px, s.py)); send(); invalidate();
+                }
+            };
+            waits.put(id, r);
+            postDelayed(r, TAP_MS);
+        }
+        void cancelWait(int id) {
+            Runnable r = waits.get(id);
+            if (r != null) { removeCallbacks(r); waits.delete(id); }
         }
         /* keep a button's keys down a little longer after the finger has left */
         void linger(final int g, int m, long ms) {
@@ -413,6 +443,8 @@ public class Main extends Activity {
         }
         void reset() {
             cancelPress();
+            for (int k = 0; k < waits.size(); k++) removeCallbacks(waits.valueAt(k));
+            waits.clear();
             for (int g = 1; g < 5; g++) if (lift[g] != null) { removeCallbacks(lift[g]); lift[g] = null; }
             swipes.clear(); owner.clear(); held.clear(); kx = ky = 0; send(); invalidate();
         }
