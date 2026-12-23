@@ -18,41 +18,18 @@ public class Hid extends Service {
     static String status = "Starting...";
     static Runnable ui;
     static final byte[] report = new byte[8];
-    /* Touch mode: five multitouch contacts (stick + four buttons), 6 bytes each
-       (contact id, tip-switch flag, X LE, Y LE; 0..10000), always all five in
-       every report. No contact-count field: hid-multitouch treats a count as
-       accurate and drops every contact after that many, which would kill
-       lone right-side button taps. Sent as Bluetooth HID report 2 and as
-       Wi-Fi packet type 0x02; the receivers turn it into a virtual touchscreen. */
-    static final int TOUCH_LEN = 30, TOUCH_CONTACTS = 5;
-    static final byte[] touchReport = new byte[TOUCH_LEN];
-    static final int[] TOUCH_CONTACT_ITEMS = {
-        0x05,0x0D, 0x09,0x51, 0x15,0x00, 0x25,0x04, 0x75,0x08, 0x95,0x01, 0x81,0x02,
-        0x09,0x42, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
-        0x75,0x07, 0x95,0x01, 0x81,0x03,
-        0x05,0x01, 0x09,0x30, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02,
-        0x09,0x31, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02 };
+    /* TOUCH mode: relative mouse (buttons, dx, dy). Sent as Bluetooth HID report 3
+       and as Wi-Fi packet type 0x03; the receivers turn it into a virtual mouse. */
+    static final byte[] mouseReport = new byte[3];
 
-    /* Digitizer (touchscreen) collection, report ID 2. Appended after the
-       keyboard collection so one Bluetooth HID device is both. */
-    static byte[] touchDesc() {
-        try {
-            ByteArrayOutputStream o = new ByteArrayOutputStream();
-            int[] head = {0x05,0x0D, 0x09,0x04, 0xA1,0x01, 0x85,0x02};
-            for (int v : head) o.write(v);
-            for (int c = 0; c < TOUCH_CONTACTS; c++) for (int v : TOUCH_CONTACT_ITEMS) o.write(v);
-            int[] tail = {0xC0};
-            for (int v : tail) o.write(v);
-            return o.toByteArray();
-        } catch (Exception e) { throw new RuntimeException(e); }
-    }
-
-    /* all contacts up, each keeping its own contact identifier */
-    static byte[] zeroTouchReport() {
-        byte[] z = new byte[TOUCH_LEN];
-        for (int s = 0; s < TOUCH_CONTACTS; s++) z[s * 6] = (byte) s;
-        return z;
-    }
+    /* Mouse collection, report ID 3. Appended after the keyboard collection so
+       one Bluetooth HID device is both. */
+    static final int[] MOUSE_DESC = {
+        0x05,0x01, 0x09,0x02, 0xA1,0x01, 0x85,0x03, 0x09,0x01, 0xA1,0x00,
+        0x05,0x09, 0x19,0x01, 0x29,0x03, 0x15,0x00, 0x25,0x01, 0x95,0x03, 0x75,0x01, 0x81,0x02,
+        0x95,0x01, 0x75,0x05, 0x81,0x03,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x15,0x81, 0x25,0x7F, 0x75,0x08, 0x95,0x02, 0x81,0x06,
+        0xC0, 0xC0 };
 
     BluetoothAdapter bt;
     BluetoothHidDevice hid;
@@ -69,12 +46,10 @@ public class Hid extends Service {
     volatile String wifiAddr, wifiName;
     volatile boolean wifiVerified;
     final byte[] lastWifi = new byte[8];
-    volatile byte[] lastWifiPayload;   // last keyboard (8) or touch (TOUCH_LEN) payload, for keep-alives
-    volatile byte wifiType = 1;
-    volatile boolean touchActive;
+    byte wifiButtons;                   // mouse buttons last sent over Wi-Fi (udp thread only)
     final Map<String, String> found = Collections.synchronizedMap(new LinkedHashMap<String, String>());
     int seq;
-    Runnable retryWifi, keepWifi;
+    Runnable keepWifi;
 
     static int[] desc = {
         0x05,0x01, 0x09,0x06, 0xA1,0x01, 0x85,0x01,
@@ -247,8 +222,8 @@ public class Hid extends Service {
                     getSharedPreferences("p", 0).edit().putString("wifi_ip", key).putString("wifi_name", wifiName).apply();
                     if (udp != null && !udp.isClosed()) {
                         udp.send(new DatagramPacket(PING, PING.length, ia, port));
-                        lastWifiPayload = new byte[8]; wifiType = 1; touchActive = false;
-                        sendPacket(lastWifiPayload, true);
+                        Arrays.fill(lastWifi, (byte) 0); wifiButtons = 0;
+                        sendZeros();
                     }
                     scheduleKeep();
                     refreshStatus();
@@ -265,24 +240,19 @@ public class Hid extends Service {
         if (udpH == null) return;
         udpH.post(new Runnable() {
             public void run() {
-                if (retryWifi != null) { udpH.removeCallbacks(retryWifi); retryWifi = null; }
                 if (keepWifi != null) { udpH.removeCallbacks(keepWifi); keepWifi = null; }
                 if (wifiHost != null && udp != null && !udp.isClosed()) sendZeros();
                 wifiHost = null; wifiAddr = null; wifiName = null; wifiVerified = false;
                 Arrays.fill(lastWifi, (byte) 0);
-                lastWifiPayload = null; wifiType = 1; touchActive = false;
+                wifiButtons = 0;
                 refreshStatus();
             }
         });
     }
 
-    void sendPacket(byte[] r, boolean bump) { sendTyped((byte) 0x01, r, bump); }
-
-    void sendTyped(byte type, byte[] r, boolean bump) {
+    void sendTyped(byte type, byte[] r, int s) {
         InetAddress ia = wifiHost;
         if (ia == null || udp == null || udp.isClosed()) return;
-        if (bump) seq = (seq + 1) & 0xFFFF;
-        final int s = seq;
         byte[] pk = new byte[4 + r.length];
         pk[0] = (byte) 0xEF; pk[1] = type;
         pk[2] = (byte) (s >> 8); pk[3] = (byte) s;
@@ -290,10 +260,20 @@ public class Hid extends Service {
         try { udp.send(new DatagramPacket(pk, pk.length, ia, wifiPort)); } catch (Exception ignored) {}
     }
 
-    /* release everything, whichever mode was sending (udp thread only) */
+    int nextSeq() { seq = (seq + 1) & 0xFFFF; return seq; }
+
+    /* resend once against a dropped UDP packet. Same sequence number, so receivers
+       ignore it if the first one arrived (a mouse move is never applied twice) */
+    void sendTwice(final byte type, final byte[] r) {
+        final int s = nextSeq();
+        sendTyped(type, r, s);
+        udpH.postDelayed(new Runnable() { public void run() { sendTyped(type, r, s); } }, 10);
+    }
+
+    /* release everything (udp thread only) */
     void sendZeros() {
-        sendTyped((byte) 0x01, new byte[8], true);   // bump: receivers drop replays of the last sequence number
-        sendTyped((byte) 0x02, zeroTouchReport(), true);
+        sendTyped((byte) 0x01, new byte[8], nextSeq());   // new number: receivers drop replays of the last one
+        sendTyped((byte) 0x03, new byte[3], nextSeq());
     }
 
     static boolean anyDown(byte[] r) {
@@ -306,9 +286,9 @@ public class Hid extends Service {
         keepWifi = new Runnable() {
             public void run() {
                 if (closed || wifiHost == null) return;
-                if (lastWifiPayload != null) sendTyped(wifiType, lastWifiPayload, true);
-                else sendPacket(lastWifi, true);
-                udpH.postDelayed(this, anyDown(lastWifi) || touchActive ? 150 : 1000);
+                sendTyped((byte) 0x01, lastWifi, nextSeq());
+                sendTyped((byte) 0x03, new byte[]{wifiButtons, 0, 0}, nextSeq());   // buttons only, no movement
+                udpH.postDelayed(this, anyDown(lastWifi) || wifiButtons != 0 ? 150 : 1000);
             }
         };
         udpH.postDelayed(keepWifi, anyDown(lastWifi) ? 150 : 1000);
@@ -316,12 +296,11 @@ public class Hid extends Service {
 
     void register(BluetoothHidDevice h) {
         hid = h;
-        byte[] td = touchDesc();
-        byte[] d = new byte[desc.length + td.length];   // keyboard (report 1) + touchscreen (report 2)
+        byte[] d = new byte[desc.length + MOUSE_DESC.length];   // keyboard (report 1) + mouse (report 3)
         for (int i = 0; i < desc.length; i++) d[i] = (byte) desc[i];
-        for (int i = 0; i < td.length; i++) d[desc.length + i] = td[i];
+        for (int i = 0; i < MOUSE_DESC.length; i++) d[desc.length + i] = (byte) MOUSE_DESC[i];
         Executor ex = new Executor() { public void execute(Runnable r) { main.post(r); } };
-        hid.registerApp(new BluetoothHidDeviceAppSdpSettings("Efootball Google book controller", "Phone keyboard", "pad", (byte) 0x40, d),
+        hid.registerApp(new BluetoothHidDeviceAppSdpSettings("Efootball Google book controller", "Phone keyboard and mouse", "pad", (byte) 0xC0, d),
             null, null, ex, new BluetoothHidDevice.Callback() {
                 public void onAppStatusChanged(BluetoothDevice dev, boolean reg) {
                     if (closed) return;
@@ -341,7 +320,7 @@ public class Hid extends Service {
                     }
                 }
                 public void onGetReport(BluetoothDevice dev, byte type, byte id, int size) {
-                    if (hid != null) hid.replyReport(dev, type, id, report);
+                    if (hid != null) hid.replyReport(dev, type, id, id == 3 ? mouseReport : report);
                 }
             });
     }
@@ -359,36 +338,23 @@ public class Hid extends Service {
                 public void run() {
                     if (wifiHost == null || udp == null || udp.isClosed()) return;
                     System.arraycopy(copy, 0, lastWifi, 0, 8);
-                    lastWifiPayload = copy; wifiType = 1; touchActive = false;
-                    sendPacket(copy, true);
-                    if (retryWifi != null) udpH.removeCallbacks(retryWifi);
-                    retryWifi = new Runnable() {
-                        public void run() { sendPacket(copy, false); }  // resend same seq once against a dropped UDP packet
-                    };
-                    udpH.postDelayed(retryWifi, 10);
+                    sendTwice((byte) 0x01, copy);
                     scheduleKeep();
                 }
             });
         }
     }
 
-    void sendTouch() {
-        if (hid != null && host != null) hid.sendReport(host, 2, touchReport);
+    /* does not restart the keep-alive timer, so constant movement cannot hold back a key resend */
+    void sendMouse() {
+        if (hid != null && host != null) hid.sendReport(host, 3, mouseReport);
         if (wifiHost != null && udpH != null) {
-            final byte[] copy = touchReport.clone();
+            final byte[] copy = mouseReport.clone();
             udpH.post(new Runnable() {
                 public void run() {
                     if (wifiHost == null || udp == null || udp.isClosed()) return;
-                    lastWifiPayload = copy; wifiType = 2;
-                    touchActive = false;
-                    for (int s = 0; s < TOUCH_CONTACTS; s++) touchActive |= copy[s * 6 + 1] != 0;
-                    sendTyped((byte) 0x02, copy, true);
-                    if (retryWifi != null) udpH.removeCallbacks(retryWifi);
-                    retryWifi = new Runnable() {
-                        public void run() { sendTyped((byte) 0x02, copy, false); }
-                    };
-                    udpH.postDelayed(retryWifi, 10);
-                    scheduleKeep();
+                    wifiButtons = copy[0];
+                    sendTwice((byte) 0x03, copy);
                 }
             });
         }
@@ -400,7 +366,6 @@ public class Hid extends Service {
         if (udpH != null) {
             udpH.post(new Runnable() {
                 public void run() {
-                    if (retryWifi != null) udpH.removeCallbacks(retryWifi);
                     if (keepWifi != null) udpH.removeCallbacks(keepWifi);
                     if (wifiHost != null && udp != null && !udp.isClosed()) sendZeros();
                     if (udp != null) udp.close();

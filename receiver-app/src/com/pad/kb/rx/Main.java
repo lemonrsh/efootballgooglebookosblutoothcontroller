@@ -64,7 +64,7 @@ public class Main extends Activity {
         root.addView(btnToggle);
 
         TextView note = new TextView(this);
-        note.setText("Needs KernelSU root and /dev/uhid.\nCreates a virtual keyboard + touchscreen.\nOn your phone controller, tap WIFI and pick this device.");
+        note.setText("Needs KernelSU root and /dev/uhid.\nCreates a virtual keyboard + mouse.\nOn your phone controller, tap WIFI and pick this device.");
         note.setTextColor(0xFFA0C2A8);
         note.setTextSize(14);
         note.setGravity(Gravity.CENTER);

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """
-Same-network UDP -> /dev/uhid virtual keyboard + touchscreen receiver for Efootball Google book controller.
+Same-network UDP -> /dev/uhid virtual keyboard + mouse receiver for Efootball Google book controller.
 Zero external dependencies; requires root access to /dev/uhid (KernelSU/su on Android, sudo on Linux/ChromeOS Dev Mode).
-Packet type 0x01 carries 8-byte keyboard reports (KEYS mode); type 0x02 carries
-30-byte, 5-contact touchscreen reports (TOUCH mode, all contacts in every
-report and no contact-count field — hid-multitouch drops contacts past an
-accurate count).
+Packet type 0x01 carries 8-byte keyboard reports; type 0x03 carries 3-byte
+relative mouse reports (buttons, dx, dy) for the right half in TOUCH mode.
 
 Usage:
   su -c "python3 wifi_hid_receiver.py [port] [name]"
@@ -39,27 +37,14 @@ DESC = bytes([
     0xC0,
 ])
 
-TOUCH_LEN = 30
-TOUCH_CONTACTS = 5
-TOUCH_CONTACT_ITEMS = bytes([
-    0x05,0x0D, 0x09,0x51, 0x15,0x00, 0x25,0x04, 0x75,0x08, 0x95,0x01, 0x81,0x02,
-    0x09,0x42, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
-    0x75,0x07, 0x95,0x01, 0x81,0x03,
-    0x05,0x01, 0x09,0x30, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02,
-    0x09,0x31, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02,
+MOUSE_LEN = 3
+MOUSE_DESC = bytes([
+    0x05,0x01, 0x09,0x02, 0xA1,0x01, 0x85,0x03, 0x09,0x01, 0xA1,0x00,
+    0x05,0x09, 0x19,0x01, 0x29,0x03, 0x15,0x00, 0x25,0x01, 0x95,0x03, 0x75,0x01, 0x81,0x02,
+    0x95,0x01, 0x75,0x05, 0x81,0x03,
+    0x05,0x01, 0x09,0x30, 0x09,0x31, 0x15,0x81, 0x25,0x7F, 0x75,0x08, 0x95,0x02, 0x81,0x06,
+    0xC0, 0xC0,
 ])
-
-def build_touch_desc():
-    head = bytes([0x05,0x0D, 0x09,0x04, 0xA1,0x01, 0x85,0x02])
-    return head + TOUCH_CONTACT_ITEMS * TOUCH_CONTACTS + bytes([0xC0])
-
-TOUCH_DESC = build_touch_desc()
-
-def zero_touch():
-    out = bytearray(TOUCH_LEN)
-    for slot in range(TOUCH_CONTACTS):
-        out[slot * 6] = slot
-    return bytes(out)
 
 def _pad_ascii(s, length):
     b = s.encode("utf-8")[:length - 1]
@@ -112,7 +97,7 @@ def main():
         sys.exit(2)
 
     fd = os.open("/dev/uhid", os.O_RDWR | os.O_NONBLOCK)
-    fd_touch = os.open("/dev/uhid", os.O_RDWR | os.O_NONBLOCK)
+    fd_mouse = os.open("/dev/uhid", os.O_RDWR | os.O_NONBLOCK)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -126,7 +111,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     last_report = b"\x00" * 8
-    last_touch = zero_touch()
+    last_buttons = 0
     last_sender = None
     last_seq = -1
     last_rx = 0.0
@@ -141,21 +126,22 @@ def main():
             last_report = rep
             write_uhid(build_input2(rep), fd)
 
-    def send_touch_report(rep):
-        nonlocal last_touch
-        if rep != last_touch:
-            last_touch = rep
-            write_uhid(build_input2(rep, 2), fd_touch)
+    def send_mouse_report(rep):
+        nonlocal last_buttons
+        # movement is relative: send every move, otherwise only button changes
+        if rep[0] != last_buttons or rep[1] or rep[2]:
+            last_buttons = rep[0]
+            write_uhid(build_input2(rep, 3), fd_mouse)
 
-    def handle_uhid(which, is_touch):
+    def handle_uhid(which, is_mouse):
         try:
             ev = os.read(which, UHID_EVENT_SIZE)
             if len(ev) >= 4:
                 etype = struct.unpack_from("<I", ev, 0)[0]
                 if etype == UHID_GET_REPORT and len(ev) >= 10:
                     req_id, rnum, rtype = struct.unpack_from("<IBB", ev, 4)
-                    if is_touch:
-                        write_uhid(build_get_report_reply(req_id, rnum, rtype, last_touch, 2), which)
+                    if is_mouse:
+                        write_uhid(build_get_report_reply(req_id, rnum, rtype, bytes([last_buttons, 0, 0]), 3), which)
                     else:
                         write_uhid(build_get_report_reply(req_id, rnum, rtype, last_report), which)
                 elif etype == UHID_SET_REPORT and len(ev) >= 8:
@@ -166,15 +152,15 @@ def main():
 
     try:
         write_uhid(build_create2(), fd)
-        write_uhid(build_create2("Efootball Wi-Fi Touchscreen", TOUCH_DESC), fd_touch)
-        print(f"Listening on UDP 0.0.0.0:{port} as '{name}' (keyboard + touchscreen, Ctrl+C to stop)", flush=True)
+        write_uhid(build_create2("Efootball Wi-Fi Mouse", MOUSE_DESC), fd_mouse)
+        print(f"Listening on UDP 0.0.0.0:{port} as '{name}' (keyboard + mouse, Ctrl+C to stop)", flush=True)
         while running:
-            rlist, _, _ = select.select([sock, fd, fd_touch], [], [], 0.5)
+            rlist, _, _ = select.select([sock, fd, fd_mouse], [], [], 0.5)
             now = time.monotonic()
             if fd in rlist:
                 handle_uhid(fd, False)
-            if fd_touch in rlist:
-                handle_uhid(fd_touch, True)
+            if fd_mouse in rlist:
+                handle_uhid(fd_mouse, True)
             if sock in rlist:
                 data, addr = sock.recvfrom(256)
                 if data == b"EFPING":
@@ -189,33 +175,33 @@ def main():
                     if not connected:
                         connected = True
                         print(f"Connected: {sender}", flush=True)
-                elif len(data) == 4 + TOUCH_LEN and data[0] == 0xEF and data[1] == 0x02:
+                elif len(data) == 4 + MOUSE_LEN and data[0] == 0xEF and data[1] == 0x03:
                     seq = (data[2] << 8) | data[3]
                     sender = addr[0]
                     if sender == last_sender and now - last_rx < 2.0 and not seq_newer(seq, last_seq):
                         continue
                     last_sender, last_seq, last_rx = sender, seq, now
-                    send_touch_report(data[4:4 + TOUCH_LEN])
+                    send_mouse_report(data[4:4 + MOUSE_LEN])
                     if not connected:
                         connected = True
-                        print(f"Connected (touch): {sender}", flush=True)
+                        print(f"Connected (mouse): {sender}", flush=True)
             if connected and now - last_rx > DEAD_SEC:
                 send_report(b"\x00" * 8)
-                send_touch_report(zero_touch())
+                send_mouse_report(bytes(MOUSE_LEN))
                 connected = False
                 last_sender = None
-                print("Controller idle; keys and touches released", flush=True)
+                print("Controller idle; keys and buttons released", flush=True)
     finally:
         try:
             send_report(b"\x00" * 8)
-            send_touch_report(zero_touch())
+            send_mouse_report(bytes(MOUSE_LEN))
             write_uhid(build_destroy(), fd)
-            write_uhid(build_destroy(), fd_touch)
+            write_uhid(build_destroy(), fd_mouse)
         except OSError:
             pass
         sock.close()
         os.close(fd)
-        os.close(fd_touch)
+        os.close(fd_mouse)
         print("Stopped", flush=True)
 
 if __name__ == "__main__":
