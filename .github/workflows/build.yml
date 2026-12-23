@@ -1,0 +1,76 @@
+name: Build APKs
+on:
+  push:
+    branches:
+      - arena/893ded21-efootballgooglebookosblutoothc
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Install Android build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 default-jdk-headless
+      - name: Build and verify both APKs
+        run: |
+          ./build.sh
+          ./receiver-app/build.sh
+          apksigner verify --print-certs build/efootball-google-book-controller.apk
+          apksigner verify --print-certs receiver-app/build/efootball-wifi-receiver.apk
+          aapt dump badging build/efootball-google-book-controller.apk | head -n 5
+          aapt dump badging receiver-app/build/efootball-wifi-receiver.apk | head -n 5
+          sha256sum build/efootball-google-book-controller.apk receiver-app/build/efootball-wifi-receiver.apk
+      - name: Test Daemon UHID structs and protocol
+        run: |
+          cat > /tmp/DaemonTest.java <<'EOF'
+          package com.pad.kb.rx;
+          import java.nio.*;
+          import java.util.Arrays;
+          public class DaemonTest {
+              public static void main(String[] args) {
+                  byte[] ev = Daemon.buildCreate2("TestKB");
+                  if (ev.length != 4380) throw new AssertionError("len=" + ev.length);
+                  ByteBuffer bb = ByteBuffer.wrap(ev).order(ByteOrder.LITTLE_ENDIAN);
+                  if (bb.getInt(0) != 11) throw new AssertionError("type");
+                  if (bb.getShort(260) != 45 || bb.getShort(262) != 5) throw new AssertionError("rd_size/bus");
+                  if (!Arrays.equals(Arrays.copyOfRange(ev, 280, 325), Daemon.DESC)) throw new AssertionError("desc");
+                  byte[] rep = {2, 0, 12, 82, 0, 0, 0, 0};
+                  byte[] inp = Daemon.buildInput2(rep);
+                  bb = ByteBuffer.wrap(inp).order(ByteOrder.LITTLE_ENDIAN);
+                  if (bb.getInt(0) != 12 || bb.getShort(4) != 9 || inp[6] != 1) throw new AssertionError("input2");
+                  if (!Arrays.equals(Arrays.copyOfRange(inp, 7, 15), rep)) throw new AssertionError("input2 rep");
+                  byte[] gr = Daemon.buildGetReportReply(99, 1, 2, rep);
+                  bb = ByteBuffer.wrap(gr).order(ByteOrder.LITTLE_ENDIAN);
+                  if (bb.getInt(0) != 10 || bb.getInt(4) != 99 || bb.getShort(8) != 0 || bb.getShort(10) != 9 || gr[12] != 1) throw new AssertionError("get_report");
+                  if (!Arrays.equals(Arrays.copyOfRange(gr, 13, 21), rep)) throw new AssertionError("get_report rep");
+                  byte[] sr = Daemon.buildSetReportReply(77, (short)0);
+                  bb = ByteBuffer.wrap(sr).order(ByteOrder.LITTLE_ENDIAN);
+                  if (bb.getInt(0) != 14 || bb.getInt(4) != 77 || bb.getShort(8) != 0) throw new AssertionError("set_report");
+                  byte[] ds = Daemon.buildDestroy();
+                  if (ByteBuffer.wrap(ds).order(ByteOrder.LITTLE_ENDIAN).getInt(0) != 1) throw new AssertionError("destroy");
+                  if (!Daemon.isPing("EFPING".getBytes(), 0, 6)) throw new AssertionError("ping");
+                  byte[] pk = {(byte)0xEF, 1, (byte)0xFF, (byte)0xFE, 2, 0, 12, 0, 0, 0, 0, 0};
+                  if (!Daemon.isReport(pk, 0, 12) || Daemon.readSeq(pk, 0) != 0xFFFE) throw new AssertionError("report");
+                  if (!Daemon.seqNewer(0, 65535) || Daemon.seqNewer(65535, 0) || Daemon.seqNewer(5, 5)) throw new AssertionError("seq");
+                  System.out.println("DAEMON JAVA TESTS PASSED");
+              }
+          }
+          EOF
+          mkdir -p /tmp/dtest
+          javac -encoding utf8 --release 8 -d /tmp/dtest receiver-app/src/com/pad/kb/rx/Daemon.java /tmp/DaemonTest.java
+          java -cp /tmp/dtest com.pad.kb.rx.DaemonTest
+      - name: Commit built APKs
+        run: |
+          cp build/efootball-google-book-controller.apk efootball-google-book-controller.apk
+          cp receiver-app/build/efootball-wifi-receiver.apk efootball-wifi-receiver.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f efootball-google-book-controller.apk efootball-wifi-receiver.apk
+          git commit -m "Build APKs for 4.0 [skip ci]"
+          git push origin "HEAD:${{ github.ref_name }}"
