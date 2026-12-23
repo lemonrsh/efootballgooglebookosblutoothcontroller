@@ -28,10 +28,41 @@ public class Daemon {
         (byte)0xC0
     };
 
+    /* Touch mode: a second virtual device, a 5-contact touchscreen (report 2,
+       31-byte reports), fed by Wi-Fi packet type 0x02. Same descriptor the
+       phone registers over Bluetooth. */
+    static final int TOUCH_LEN = 31, TOUCH_CONTACTS = 5;
+    static final int[] TOUCH_CONTACT_ITEMS = {
+        0x05,0x0D, 0x09,0x51, 0x15,0x00, 0x25,0x04, 0x75,0x08, 0x95,0x01, 0x81,0x02,
+        0x09,0x42, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
+        0x09,0x32, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
+        0x75,0x06, 0x95,0x01, 0x81,0x03,
+        0x05,0x01, 0x09,0x30, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02,
+        0x09,0x31, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02 };
+
+    static byte[] touchDesc() {
+        try {
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            int[] head = {0x05,0x0D, 0x09,0x04, 0xA1,0x01, 0x85,0x02};
+            for (int v : head) o.write(v);
+            for (int c = 0; c < TOUCH_CONTACTS; c++) for (int v : TOUCH_CONTACT_ITEMS) o.write(v);
+            int[] tail = {0x05,0x0D, 0x09,0x54, 0x15,0x00, 0x25,0x05, 0x75,0x08, 0x95,0x01, 0x81,0x02, 0xC0};
+            for (int v : tail) o.write(v);
+            return o.toByteArray();
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    static byte[] zeroTouch() {
+        byte[] z = new byte[TOUCH_LEN];
+        for (int s = 0; s < TOUCH_CONTACTS; s++) z[s * 6] = (byte) s;
+        return z;
+    }
+
     static final Object writeLock = new Object();
     static volatile boolean running = true;
     static final byte[] lastReport = new byte[8];
-    static RandomAccessFile uhid;
+    static final byte[] lastTouchReport = zeroTouch();
+    static RandomAccessFile uhid, uhidTouch;
     static DatagramSocket sock;
 
     static void putAscii(byte[] buf, int off, int max, String s) {
@@ -41,20 +72,20 @@ public class Daemon {
         System.arraycopy(b, 0, buf, off, n);
     }
 
-    static byte[] buildCreate2(String name) {
+    static byte[] buildCreate2(String name, byte[] desc) {
         byte[] buf = new byte[UHID_EVENT_SIZE];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
         bb.putInt(0, UHID_CREATE2);
         putAscii(buf, 4, 128, name);
         putAscii(buf, 132, 64, "wifi");
         putAscii(buf, 196, 64, "efootball-wifi-1");
-        bb.putShort(260, (short) DESC.length);
+        bb.putShort(260, (short) desc.length);
         bb.putShort(262, (short) BUS_BLUETOOTH);
         bb.putInt(264, 0x1234);
         bb.putInt(268, 0x5678);
         bb.putInt(272, 1);
         bb.putInt(276, 0);
-        System.arraycopy(DESC, 0, buf, 280, DESC.length);
+        System.arraycopy(desc, 0, buf, 280, desc.length);
         return buf;
     }
 
@@ -68,16 +99,26 @@ public class Daemon {
         return buf;
     }
 
-    static byte[] buildGetReportReply(int id, int rnum, int rtype, byte[] report) {
+    static byte[] buildTouchInput2(byte[] report) {
+        byte[] buf = new byte[UHID_EVENT_SIZE];
+        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, UHID_INPUT2);
+        bb.putShort(4, (short) (TOUCH_LEN + 1));
+        buf[6] = 2; // Report ID 2 matches 0x85, 0x02 in the touch descriptor
+        System.arraycopy(report, 0, buf, 7, TOUCH_LEN);
+        return buf;
+    }
+
+    static byte[] buildGetReportReply(int id, int rnum, int rtype, byte[] report, int reportId) {
         byte[] buf = new byte[UHID_EVENT_SIZE];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
         bb.putInt(0, UHID_GET_REPORT_REPLY);
         bb.putInt(4, id);
-        if (rtype == UHID_INPUT_REPORT && (rnum == 1 || rnum == 0)) {
+        if (rtype == UHID_INPUT_REPORT && (rnum == reportId || rnum == 0)) {
             bb.putShort(8, (short) 0);
-            bb.putShort(10, (short) 9);
-            buf[12] = 1;
-            System.arraycopy(report, 0, buf, 13, 8);
+            bb.putShort(10, (short) (report.length + 1));
+            buf[12] = (byte) reportId;
+            System.arraycopy(report, 0, buf, 13, report.length);
         } else {
             bb.putShort(8, (short) 5); // EIO
         }
@@ -114,6 +155,10 @@ public class Daemon {
         return len == 12 && data[off] == (byte) 0xEF && data[off + 1] == 0x01;
     }
 
+    static boolean isTouchReport(byte[] data, int off, int len) {
+        return len == 4 + TOUCH_LEN && data[off] == (byte) 0xEF && data[off + 1] == 0x02;
+    }
+
     static int readSeq(byte[] data, int off) {
         return ((data[off + 2] & 0xFF) << 8) | (data[off + 3] & 0xFF);
     }
@@ -128,9 +173,9 @@ public class Daemon {
         System.out.flush();
     }
 
-    static void writeEvent(byte[] ev) throws IOException {
+    static void writeEvent(RandomAccessFile dev, byte[] ev) throws IOException {
         synchronized (writeLock) {
-            if (uhid != null) uhid.write(ev);
+            if (dev != null) dev.write(ev);
         }
     }
 
@@ -140,11 +185,21 @@ public class Daemon {
             same = Arrays.equals(r, lastReport);
             if (!same) System.arraycopy(r, 0, lastReport, 0, 8);
         }
-        if (!same) writeEvent(buildInput2(r));
+        if (!same) writeEvent(uhid, buildInput2(r));
     }
 
-    static void startUhidReader() throws IOException {
-        final FileInputStream in = new FileInputStream(uhid.getFD());
+    static void sendTouchReport(byte[] r) throws IOException {
+        boolean same;
+        synchronized (lastTouchReport) {
+            same = Arrays.equals(r, lastTouchReport);
+            if (!same) System.arraycopy(r, 0, lastTouchReport, 0, TOUCH_LEN);
+        }
+        if (!same) writeEvent(uhidTouch, buildTouchInput2(r));
+    }
+
+    static void startUhidReader(final RandomAccessFile dev, final boolean touch) throws IOException {
+        final FileInputStream in = new FileInputStream(dev.getFD());
+        final int reportId = touch ? 2 : 1;
         Thread t = new Thread(new Runnable() {
             public void run() {
                 byte[] buf = new byte[UHID_EVENT_SIZE];
@@ -159,18 +214,19 @@ public class Daemon {
                             int rnum = buf[8] & 0xFF;
                             int rtype = buf[9] & 0xFF;
                             byte[] snap;
-                            synchronized (lastReport) { snap = lastReport.clone(); }
-                            writeEvent(buildGetReportReply(id, rnum, rtype, snap));
+                            if (touch) { synchronized (lastTouchReport) { snap = lastTouchReport.clone(); } }
+                            else { synchronized (lastReport) { snap = lastReport.clone(); } }
+                            writeEvent(dev, buildGetReportReply(id, rnum, rtype, snap, reportId));
                         } else if (type == UHID_SET_REPORT && n >= 8) {
                             int id = bb.getInt(4);
-                            writeEvent(buildSetReportReply(id, (short) 0));
+                            writeEvent(dev, buildSetReportReply(id, (short) 0));
                         }
                     } catch (IOException e) {
                         break;
                     }
                 }
             }
-        }, "uhid-read");
+        }, touch ? "uhid-read-touch" : "uhid-read");
         t.setDaemon(true);
         t.start();
     }
@@ -205,8 +261,11 @@ public class Daemon {
             File dev = new File("/dev/uhid");
             if (!dev.exists()) { emit("ERR:/dev/uhid not found"); System.exit(2); }
             uhid = new RandomAccessFile(dev, "rw");
-            writeEvent(buildCreate2("Efootball Wi-Fi Controller"));
-            startUhidReader();
+            writeEvent(uhid, buildCreate2("Efootball Wi-Fi Controller", DESC));
+            startUhidReader(uhid, false);
+            uhidTouch = new RandomAccessFile(dev, "rw");
+            writeEvent(uhidTouch, buildCreate2("Efootball Wi-Fi Touchscreen", touchDesc()));
+            startUhidReader(uhidTouch, true);
 
             sock = new DatagramSocket(null);
             sock.setReuseAddress(true);
@@ -219,6 +278,7 @@ public class Daemon {
 
             byte[] buf = new byte[256];
             byte[] rep = new byte[8];
+            byte[] repT = new byte[TOUCH_LEN];
             String lastSender = null;
             int lastSeq = -1;
             long lastRx = 0, events = 0;
@@ -233,14 +293,20 @@ public class Daemon {
                         sock.send(new DatagramPacket(pong, pong.length, pk.getAddress(), pk.getPort()));
                         continue;
                     }
-                    if (!isReport(buf, off, len)) continue;
+                    boolean touch = isTouchReport(buf, off, len);
+                    if (!touch && !isReport(buf, off, len)) continue;
                     String sender = pk.getAddress().getHostAddress();
                     long now = System.currentTimeMillis();
                     int seq = readSeq(buf, off);
                     if (sender.equals(lastSender) && now - lastRx < 2000 && !seqNewer(seq, lastSeq)) continue;
                     lastSender = sender; lastSeq = seq; lastRx = now;
-                    System.arraycopy(buf, off + 4, rep, 0, 8);
-                    sendReport(rep);
+                    if (touch) {
+                        System.arraycopy(buf, off + 4, repT, 0, TOUCH_LEN);
+                        sendTouchReport(repT);
+                    } else {
+                        System.arraycopy(buf, off + 4, rep, 0, 8);
+                        sendReport(rep);
+                    }
                     events++;
                     if (!connected) { connected = true; emit("CONN:" + sender); }
                     else if (events % 20 == 0) emit("CONN:" + sender + ":" + events);
@@ -248,6 +314,7 @@ public class Daemon {
                     long now = System.currentTimeMillis();
                     if (connected && now - lastRx > DEAD_MS) {
                         sendReport(new byte[8]);
+                        sendTouchReport(zeroTouch());
                         connected = false;
                         lastSender = null;
                         emit("IDLE");
@@ -258,8 +325,11 @@ public class Daemon {
             if (running) emit("ERR:" + e.getMessage());
         } finally {
             try { sendReport(new byte[8]); } catch (Exception ignored) {}
-            try { writeEvent(buildDestroy()); } catch (Exception ignored) {}
+            try { sendTouchReport(zeroTouch()); } catch (Exception ignored) {}
+            try { writeEvent(uhid, buildDestroy()); } catch (Exception ignored) {}
+            try { writeEvent(uhidTouch, buildDestroy()); } catch (Exception ignored) {}
             if (sock != null) sock.close();
+            try { if (uhidTouch != null) uhidTouch.close(); } catch (Exception ignored) {}
             try { if (uhid != null) uhid.close(); } catch (Exception ignored) {}
             emit("STOPPED");
             System.exit(0);
