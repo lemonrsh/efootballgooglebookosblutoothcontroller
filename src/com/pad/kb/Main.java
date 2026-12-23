@@ -134,6 +134,12 @@ public class Main extends Activity {
         final int[] BUZZ_MS = {0, 20, 30, 40, 55, 75}, BUZZ_AMP = {0, 90, 150, 255, 255, 255};
         static final int NORMAL = 3;
         final int[] vibe = {NORMAL, NORMAL, NORMAL, NORMAL, NORMAL}; // level of each group
+        /* touch mode: KEYS sends HID key presses, TOUCH sends real touchscreen
+           contacts (left thumb follows the finger, right buttons are taps) */
+        boolean touchMode;
+        final float[] gTX = new float[5], gTY = new float[5];  // touch point of each group, as a fraction of the screen
+        float stickTX, stickTY;                                // left-thumb touch point, fraction of the screen
+        final byte[] sentTouch = new byte[Hid.TOUCH_LEN];
         // untagged short pulses count as touch feedback and are dropped when that system setting is off
         final AudioAttributes buzzType = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build();
         int alpha, selected = 0; boolean edit, fresh; float kx, ky, downX, downY;
@@ -155,10 +161,13 @@ public class Main extends Activity {
                 pos[g][0] = sp.getFloat("x" + g, pos[g][0]); pos[g][1] = sp.getFloat("y" + g, pos[g][1]);
                 size[g] = sp.getFloat("s" + g, 1);
                 vibe[g] = sp.getInt("v" + g, NORMAL);
+                gTX[g] = pos[g][0]; gTY[g] = pos[g][1];
             }
+            touchMode = sp.getBoolean("touch", false);
+            stickTX = pos[0][0]; stickTY = pos[0][1];
         }
         void save() {
-            SharedPreferences.Editor e = sp.edit().putInt("alpha", alpha);
+            SharedPreferences.Editor e = sp.edit().putInt("alpha", alpha).putBoolean("touch", touchMode);
             for (int i = 0; i < key.length; i++) e.putInt("k" + i, key[i]);
             for (int g = 0; g < 5; g++) e.putFloat("x" + g, pos[g][0]).putFloat("y" + g, pos[g][1]).putFloat("s" + g, size[g]).putInt("v" + g, vibe[g]);
             e.apply();
@@ -179,13 +188,14 @@ public class Main extends Activity {
             p.setColor(Color.WHITE); p.setTextSize(sz); c.drawText(s, x, y + sz/3, p);
         }
         final int[] DX = {0,-1,0,1}, DY = {-1,0,1,0}, ARC = {225,135,45,-45};
+        final String[] ARROW_TXT = {"▲","◀","▼","▶"};
         int arrow(int g, int d) { return 12 + (g-1)*4 + d; }
         int side(float dx, float dy) { return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 : 3) : (dy < 0 ? 0 : 2); }
         int mask() { int m = 0; for (int i = 0; i < held.size(); i++) m |= held.valueAt(i); return m; }
-        final String[] tools = {"EDIT","PAIR","CONNECT","WIFI","EXIT","SIZE -","SIZE +","VIBE -","VIBE +","FADE","RESET"};
-        float toolX(int i) { return getWidth() * (.050f + .090f * i); }
+        final String[] tools = {"EDIT","PAIR","CONNECT","WIFI","MODE","EXIT","SIZE -","SIZE +","VIBE -","VIBE +","FADE","RESET"};
+        float toolX(int i) { return getWidth() * (.050f + (edit ? .90f / (tools.length - 1) : .090f) * i); }
         float toolW() { return Math.min(getHeight() * .085f, getWidth() * .042f); }   // half the width of a tool
-        int toolCount() { return edit ? tools.length : 5; }
+        int toolCount() { return edit ? tools.length : 6; }
 
         protected void onDraw(Canvas c) {
             int h = getHeight(), m = mask();
@@ -235,10 +245,11 @@ public class Main extends Activity {
                     p.setStyle(Paint.Style.FILL);
                     circle(c, x, y, r * (INNER - .035f), on ? 0xFF55C283 : 0xFF2F7D4C);
                     text(c, label[i], x, y - r*.06f, fit(label[i], r*.20f, r*.68f));
-                    text(c, keyName[key[i]], x, y + r*.17f, fit(keyName[key[i]], r*.15f, r*.54f));
+                    String sub = touchMode ? "TOUCH" : keyName[key[i]];
+                    text(c, sub, x, y + r*.17f, fit(sub, r*.15f, r*.54f));
                     for (int d = 0; d < 4; d++) {
                         int k = arrow(g, d);
-                        String s = key[k] == 42 ? "Bksp" : keyName[key[k]];   // the full name does not fit the ring
+                        String s = touchMode ? ARROW_TXT[d] : key[k] == 42 ? "Bksp" : keyName[key[k]];   // the full name does not fit the ring
                         text(c, s, x + DX[d]*ringMid, y + DY[d]*ringMid, fit(s, r*.15f, r*(DX[d] == 0 ? .55f : .30f)));
                     }
                 }
@@ -246,7 +257,7 @@ public class Main extends Activity {
             for (int i = 0; i < toolCount(); i++) {
                 p.setColor(i == 0 && edit || i == pressTool ? 0xFFB58900 : 0xAA000000);
                 c.drawRoundRect(new RectF(toolX(i) - toolW(), h*.02f, toolX(i) + toolW(), h*.11f), 12, 12, p);
-                String t = i == 0 && edit ? "DONE" : tools[i];
+                String t = i == 0 && edit ? "DONE" : i == 4 ? (touchMode ? "TOUCH" : "KEYS") : tools[i];
                 text(c, t, toolX(i), h*.065f, fit(t, toolW()*.36f, toolW()*1.75f));
             }
             text(c, edit ? "Tap to select, tap again to change key, drag to move" : hint != null ? hint : Hid.status, getWidth()/2f, h*.17f, h*.038f);
@@ -258,14 +269,19 @@ public class Main extends Activity {
             else if (i == 1) pair();
             else if (i == 2) connect();
             else if (i == 3) wifi();
-            else if (i == 4) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
-            else if (i == 5) size[selected] = Math.max(.6f, size[selected] - .1f);
-            else if (i == 6) size[selected] = Math.min(1.6f, size[selected] + .1f);
-            else if (i == 7 || i == 8) {
-                vibe[selected] = Math.max(0, Math.min(5, vibe[selected] + (i == 7 ? -1 : 1)));
+            else if (i == 4) {
+                reset();                        // release everything in the old mode first
+                touchMode = !touchMode; save();
+                say(touchMode ? "TOUCH mode: left thumb = stick, right buttons = taps" : "KEYS mode");
+            }
+            else if (i == 5) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
+            else if (i == 6) size[selected] = Math.max(.6f, size[selected] - .1f);
+            else if (i == 7) size[selected] = Math.min(1.6f, size[selected] + .1f);
+            else if (i == 8 || i == 9) {
+                vibe[selected] = Math.max(0, Math.min(5, vibe[selected] + (i == 8 ? -1 : 1)));
                 buzz(vibe[selected]); save();   // feel the new level
             }
-            else if (i == 9) alpha = alpha <= 100 ? 255 : alpha - 40;
+            else if (i == 10) alpha = alpha <= 100 ? 255 : alpha - 40;
             else { sp.edit().clear().apply(); edit = false; recreate(); }
         }
         void assign(final int i) {
@@ -288,11 +304,19 @@ public class Main extends Activity {
             float r = rad(g), dx = (x - pos[g][0]*getWidth())/r, dy = (y - pos[g][1]*getHeight())/r;
             float d = (float) Math.hypot(dx, dy);
             if (g >= 1 && g <= 4) {
-                if (d <= INNER) return 1 << (g + 3);
-                if (d >= RING_IN) return 1 << arrow(g, side(dx, dy));
+                if (d <= INNER) { gTX[g] = pos[g][0]; gTY[g] = pos[g][1]; return 1 << (g + 3); }
+                if (d >= RING_IN) {
+                    int s = side(dx, dy);
+                    float rm = rad(g) * (RING_IN + 1f) * .5f;   // ring tap lands offset toward that side, like a neighbouring game button
+                    gTX[g] = pos[g][0] + DX[s] * rm / getWidth();
+                    gTY[g] = pos[g][1] + DY[s] * rm / getHeight();
+                    return 1 << arrow(g, s);
+                }
                 return 0;                                       // empty gap between main button and arrow ring
             }
             if (g == 0) {
+                stickTX = Math.max(0, Math.min(1, x / getWidth()));   // touch point follows the finger itself, like a floating stick
+                stickTY = Math.max(0, Math.min(1, y / getHeight()));
                 if (d > 1) { dx /= d; dy /= d; }
                 kx = dx; ky = dy;
                 return (dy < -.35f ? 1 : 0) | (dx < -.35f ? 2 : 0) | (dy > .35f ? 4 : 0) | (dx > .35f ? 8 : 0);
@@ -307,6 +331,7 @@ public class Main extends Activity {
         }
         void set(int id, int m) {
             if ((m & ~held.get(id)) != 0) buzz(vibe[owner.get(id)]);
+            if (touchMode) { held.put(id, m); return; }   // contacts are rebuilt from the masks in sendTouch()
             int added = m & ~mask();
             boolean again = false;
             for (int i = 0; i < key.length; i++)
@@ -324,8 +349,8 @@ public class Main extends Activity {
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 for (int t = 0; t < toolCount(); t++)
                     if (Math.abs(x - toolX(t)) < toolW() && y < getHeight()*.13f) {
-                        if (t == 4 || t == 0 && !edit) { longPress(t, id); invalidate(); return true; }
-                        if (t != 7 && t != 8) buzz(NORMAL); tool(t); invalidate(); return true;
+                        if (t == 5 || t == 0 && !edit) { longPress(t, id); invalidate(); return true; }
+                        if (t != 8 && t != 9) buzz(NORMAL); tool(t); invalidate(); return true;
                     }
                 int g = hit(x, y);
                 if (g >= 0) {
@@ -420,7 +445,37 @@ public class Main extends Activity {
             for (int g = 1; g < 5; g++) if (lift[g] != null) { removeCallbacks(lift[g]); lift[g] = null; }
             owner.clear(); held.clear(); kx = ky = 0; send(); invalidate();
         }
+        /* one touchscreen contact: slot = contact id, down = tip switch + in range, position 0..10000 */
+        void fillContact(byte[] q, int slot, boolean down, float fx, float fy) {
+            int o = slot * 6;
+            int x = (int) Math.round(Math.max(0, Math.min(1, fx)) * 10000f);
+            int y = (int) Math.round(Math.max(0, Math.min(1, fy)) * 10000f);
+            q[o] = (byte) slot;
+            q[o + 1] = down ? (byte) 3 : 0;
+            q[o + 2] = (byte) x; q[o + 3] = (byte) (x >> 8);
+            q[o + 4] = (byte) y; q[o + 5] = (byte) (y >> 8);
+        }
+        void sendTouch() {
+            byte[] q = Hid.touchReport;
+            java.util.Arrays.fill(q, (byte) 0);
+            int m = mask(), count = 0;
+            boolean left = owner.indexOfValue(0) >= 0 || (m & 15) != 0;   // down even back at the stick centre
+            fillContact(q, 0, left, stickTX, stickTY);
+            if (left) count++;
+            for (int g = 1; g <= 4; g++) {
+                boolean gm = (m >> (g + 3) & 1) != 0;
+                for (int d = 0; d < 4; d++) gm |= (m >> arrow(g, d) & 1) != 0;
+                fillContact(q, g, gm, gTX[g], gTY[g]);
+                if (gm) count++;
+            }
+            q[Hid.TOUCH_LEN - 1] = (byte) count;
+            if (Hid.me != null && !java.util.Arrays.equals(q, sentTouch)) {
+                System.arraycopy(q, 0, sentTouch, 0, q.length);
+                Hid.me.sendTouch();
+            }
+        }
         void send() {
+            if (touchMode) { sendTouch(); return; }
             byte[] q = Hid.report;
             java.util.Arrays.fill(q, (byte) 0);
             int m = mask(), n = 2;
