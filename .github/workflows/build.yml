@@ -26,6 +26,7 @@ jobs:
           aapt dump badging build/efootball-google-book-controller.apk | head -n 3
           aapt dump badging receiver-app/build/efootball-wifi-receiver.apk | head -n 3
       - name: End-to-end receiver test on real UHID
+        timeout-minutes: 8
         run: |
           sudo modprobe uhid || { sudo apt-get install -y linux-modules-extra-$(uname -r) && sudo modprobe uhid; }
           mkdir -p /tmp/rx
@@ -37,13 +38,16 @@ jobs:
                   if open(p + '/device/name').read().strip() == name:
                       return '/dev/input/' + os.path.basename(p)
           def run(cmd):
+              print('start', cmd[0])
               p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
               try:
+                  print('waiting for devices')
                   for _ in range(100):
                       time.sleep(.1)
                       k, m = find('Efootball Wi-Fi Controller'), find('Efootball Wi-Fi Mouse')
                       if k and m: break
                   assert k and m, ('devices missing', k, m)
+                  print('devices', k, m)
                   time.sleep(1)
                   fds = [os.open(k, os.O_RDONLY | os.O_NONBLOCK), os.open(m, os.O_RDONLY | os.O_NONBLOCK)]
                   s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -70,13 +74,19 @@ jobs:
                   assert got[0] == [(1, 17, 1), (1, 17, 0)], 'keyboard'
                   assert got[1] == [(2, 0, 10), (2, 1, -5)] * 2 + [(1, 272, 1), (1, 272, 0)] * 2, 'mouse'
               finally:
-                  p.terminate(); p.wait()
+                  print('stopping')
+                  p.terminate()
+                  try: p.wait(10)
+                  except subprocess.TimeoutExpired: print('had to kill'); p.kill(); p.wait()
               time.sleep(1)
           run(['python3', 'receiver/wifi_hid_receiver.py'])
           run(['java', '-cp', '/tmp/rx', 'com.pad.kb.rx.Daemon', '4242', 'ci'])
           print('E2E PASSED')
           EOF
-          sudo python3 /tmp/e2e.py
+          sudo timeout -k 5 200 python3 -u /tmp/e2e.py > /tmp/e2e.log 2>&1 && rc=0 || rc=$?
+          cat /tmp/e2e.log
+          echo "::notice::rc=$rc $(tail -c 3000 /tmp/e2e.log | tr '\n' ';')"
+          exit $rc
       - name: Commit built APKs
         run: |
           cp build/efootball-google-book-controller.apk efootball-google-book-controller.apk
