@@ -445,30 +445,27 @@ public class Main extends Activity {
             for (int g = 1; g < 5; g++) if (lift[g] != null) { removeCallbacks(lift[g]); lift[g] = null; }
             owner.clear(); held.clear(); kx = ky = 0; send(); invalidate();
         }
-        /* one touchscreen contact: slot = contact id, down = tip switch + in range, position 0..10000 */
+        /* one touchscreen contact: slot = contact id, down = tip switch, position 0..10000 */
         void fillContact(byte[] q, int slot, boolean down, float fx, float fy) {
             int o = slot * 6;
             int x = (int) Math.round(Math.max(0, Math.min(1, fx)) * 10000f);
             int y = (int) Math.round(Math.max(0, Math.min(1, fy)) * 10000f);
             q[o] = (byte) slot;
-            q[o + 1] = down ? (byte) 3 : 0;
+            q[o + 1] = down ? (byte) 1 : 0;
             q[o + 2] = (byte) x; q[o + 3] = (byte) (x >> 8);
             q[o + 4] = (byte) y; q[o + 5] = (byte) (y >> 8);
         }
         void sendTouch() {
             byte[] q = Hid.touchReport;
             java.util.Arrays.fill(q, (byte) 0);
-            int m = mask(), count = 0;
+            int m = mask();
             boolean left = owner.indexOfValue(0) >= 0 || (m & 15) != 0;   // down even back at the stick centre
-            fillContact(q, 0, left, stickTX, stickTY);
-            if (left) count++;
+            fillContact(q, 0, left, stickTX, stickTY);   // every report carries all five contacts, tip switch up or down
             for (int g = 1; g <= 4; g++) {
                 boolean gm = (m >> (g + 3) & 1) != 0;
                 for (int d = 0; d < 4; d++) gm |= (m >> arrow(g, d) & 1) != 0;
                 fillContact(q, g, gm, gTX[g], gTY[g]);
-                if (gm) count++;
             }
-            q[Hid.TOUCH_LEN - 1] = (byte) count;
             if (Hid.me != null && !java.util.Arrays.equals(q, sentTouch)) {
                 System.arraycopy(q, 0, sentTouch, 0, q.length);
                 Hid.me.sendTouch();

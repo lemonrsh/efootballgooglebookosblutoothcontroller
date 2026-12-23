@@ -19,16 +19,17 @@ public class Hid extends Service {
     static Runnable ui;
     static final byte[] report = new byte[8];
     /* Touch mode: five multitouch contacts (stick + four buttons), 6 bytes each
-       (contact id, tip-switch/in-range flags, X LE, Y LE; 0..10000) plus a
-       contact-count byte. Sent as Bluetooth HID report 2 and as Wi-Fi packet
-       type 0x02; the Wi-Fi receivers turn it into a virtual touchscreen. */
-    static final int TOUCH_LEN = 31, TOUCH_CONTACTS = 5;
+       (contact id, tip-switch flag, X LE, Y LE; 0..10000), always all five in
+       every report. No contact-count field: hid-multitouch treats a count as
+       accurate and drops every contact after that many, which would kill
+       lone right-side button taps. Sent as Bluetooth HID report 2 and as
+       Wi-Fi packet type 0x02; the receivers turn it into a virtual touchscreen. */
+    static final int TOUCH_LEN = 30, TOUCH_CONTACTS = 5;
     static final byte[] touchReport = new byte[TOUCH_LEN];
     static final int[] TOUCH_CONTACT_ITEMS = {
         0x05,0x0D, 0x09,0x51, 0x15,0x00, 0x25,0x04, 0x75,0x08, 0x95,0x01, 0x81,0x02,
         0x09,0x42, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
-        0x09,0x32, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
-        0x75,0x06, 0x95,0x01, 0x81,0x03,
+        0x75,0x07, 0x95,0x01, 0x81,0x03,
         0x05,0x01, 0x09,0x30, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02,
         0x09,0x31, 0x16,0x00,0x00, 0x26,0x10,0x27, 0x75,0x10, 0x95,0x01, 0x81,0x02 };
 
@@ -40,7 +41,7 @@ public class Hid extends Service {
             int[] head = {0x05,0x0D, 0x09,0x04, 0xA1,0x01, 0x85,0x02};
             for (int v : head) o.write(v);
             for (int c = 0; c < TOUCH_CONTACTS; c++) for (int v : TOUCH_CONTACT_ITEMS) o.write(v);
-            int[] tail = {0x05,0x0D, 0x09,0x54, 0x15,0x00, 0x25,0x05, 0x75,0x08, 0x95,0x01, 0x81,0x02, 0xC0};
+            int[] tail = {0xC0};
             for (int v : tail) o.write(v);
             return o.toByteArray();
         } catch (Exception e) { throw new RuntimeException(e); }
@@ -379,7 +380,8 @@ public class Hid extends Service {
                 public void run() {
                     if (wifiHost == null || udp == null || udp.isClosed()) return;
                     lastWifiPayload = copy; wifiType = 2;
-                    touchActive = copy[TOUCH_LEN - 1] != 0;
+                    touchActive = false;
+                    for (int s = 0; s < TOUCH_CONTACTS; s++) touchActive |= copy[s * 6 + 1] != 0;
                     sendTyped((byte) 0x02, copy, true);
                     if (retryWifi != null) udpH.removeCallbacks(retryWifi);
                     retryWifi = new Runnable() {
