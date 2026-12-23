@@ -2,3 +2,5 @@ build/
 *.jks
 *.apk
 *.idsig
+__pycache__/
+*.pyc

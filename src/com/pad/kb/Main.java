@@ -45,6 +45,61 @@ public class Main extends Activity {
             public void onClick(DialogInterface d, int w) { if (s.hid != null) s.hid.connect(l.get(w)); }
         }).show();
     }
+    void wifi() {
+        final Hid s = Hid.me;
+        if (s == null) return;
+        final boolean[] cancelled = {false};
+        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("Wi-Fi connect").setMessage("Searching on this network...").setCancelable(true)
+            .setOnCancelListener(new DialogInterface.OnCancelListener() { public void onCancel(DialogInterface d) { cancelled[0] = true; } }).show();
+        s.discover(new Hid.DiscoverListener() {
+            public void onFound(final java.util.ArrayList<String[]> found) {
+                if (isFinishing() || cancelled[0]) return;
+                try { wait.dismiss(); } catch (Exception ignored) {}
+                final String saved = s.getSharedPreferences("p", 0).getString("wifi_ip", null);
+                final String savedName = s.getSharedPreferences("p", 0).getString("wifi_name", "");
+                final java.util.ArrayList<String> labels = new java.util.ArrayList<String>();
+                final java.util.ArrayList<String> addrs = new java.util.ArrayList<String>();
+                final java.util.ArrayList<String> names = new java.util.ArrayList<String>();
+                for (String[] f : found) {
+                    labels.add(f[1] + " (" + f[0] + ")");
+                    addrs.add(f[0]);
+                    names.add(f[1]);
+                }
+                if (saved != null && !addrs.contains(saved)) {
+                    labels.add("Last: " + (savedName.isEmpty() ? saved : savedName + " (" + saved + ")"));
+                    addrs.add(saved);
+                    names.add(savedName);
+                }
+                final int manualIdx = labels.size();
+                labels.add("Enter IP address...");
+                final int discIdx = s.wifiHost != null ? labels.size() : -1;
+                if (discIdx >= 0) labels.add("Disconnect Wi-Fi");
+                new AlertDialog.Builder(Main.this).setTitle("Wi-Fi connect")
+                    .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (w == manualIdx) askWifiIp(saved);
+                            else if (w == discIdx) s.disconnectWifi();
+                            else s.connectWifi(addrs.get(w), names.get(w));
+                        }
+                    }).show();
+            }
+        });
+    }
+    void askWifiIp(String def) {
+        final Hid s = Hid.me;
+        if (s == null) return;
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setSingleLine(true);
+        et.setHint("e.g. 192.168.1.42");
+        if (def != null) et.setText(def.endsWith(":" + Hid.WIFI_PORT) ? def.substring(0, def.lastIndexOf(':')) : def);
+        new AlertDialog.Builder(this).setTitle("Receiver IP address").setView(et)
+            .setPositiveButton("Connect", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) {
+                    String v = et.getText().toString().trim();
+                    if (!v.isEmpty()) s.connectWifi(v, "");
+                }
+            }).setNegativeButton("Cancel", null).show();
+    }
 
     class Pad extends View {
         // 0..3 joystick up/left/down/right, 4..7 buttons, 8..11 direction pad
@@ -127,10 +182,10 @@ public class Main extends Activity {
         int arrow(int g, int d) { return 12 + (g-1)*4 + d; }
         int side(float dx, float dy) { return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 1 : 3) : (dy < 0 ? 0 : 2); }
         int mask() { int m = 0; for (int i = 0; i < held.size(); i++) m |= held.valueAt(i); return m; }
-        final String[] tools = {"EDIT","PAIR","CONNECT","EXIT","SIZE -","SIZE +","VIBE -","VIBE +","FADE","RESET"};
-        float toolX(int i) { return getWidth() * (.055f + .099f * i); }
-        float toolW() { return Math.min(getHeight() * .085f, getWidth() * .046f); }   // half the width of a tool
-        int toolCount() { return edit ? tools.length : 4; }
+        final String[] tools = {"EDIT","PAIR","CONNECT","WIFI","EXIT","SIZE -","SIZE +","VIBE -","VIBE +","FADE","RESET"};
+        float toolX(int i) { return getWidth() * (.050f + .090f * i); }
+        float toolW() { return Math.min(getHeight() * .085f, getWidth() * .042f); }   // half the width of a tool
+        int toolCount() { return edit ? tools.length : 5; }
 
         protected void onDraw(Canvas c) {
             int h = getHeight(), m = mask();
@@ -191,7 +246,8 @@ public class Main extends Activity {
             for (int i = 0; i < toolCount(); i++) {
                 p.setColor(i == 0 && edit || i == pressTool ? 0xFFB58900 : 0xAA000000);
                 c.drawRoundRect(new RectF(toolX(i) - toolW(), h*.02f, toolX(i) + toolW(), h*.11f), 12, 12, p);
-                text(c, i == 0 && edit ? "DONE" : tools[i], toolX(i), h*.065f, toolW()*.36f);
+                String t = i == 0 && edit ? "DONE" : tools[i];
+                text(c, t, toolX(i), h*.065f, fit(t, toolW()*.36f, toolW()*1.75f));
             }
             text(c, edit ? "Tap to select, tap again to change key, drag to move" : hint != null ? hint : Hid.status, getWidth()/2f, h*.17f, h*.038f);
             if (edit) text(c, (selected == 0 ? "Joystick" : label[selected + 3]) + " vibration: " + (vibe[selected] == 0 ? "OFF" : vibe[selected]*20 + "%"), getWidth()/2f, h*.23f, h*.042f);
@@ -201,14 +257,15 @@ public class Main extends Activity {
             if (i == 0) { reset(); edit = !edit; if (!edit) save(); }
             else if (i == 1) pair();
             else if (i == 2) connect();
-            else if (i == 3) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
-            else if (i == 4) size[selected] = Math.max(.6f, size[selected] - .1f);
-            else if (i == 5) size[selected] = Math.min(1.6f, size[selected] + .1f);
-            else if (i == 6 || i == 7) {
-                vibe[selected] = Math.max(0, Math.min(5, vibe[selected] + (i == 6 ? -1 : 1)));
+            else if (i == 3) wifi();
+            else if (i == 4) { reset(); stopService(new Intent(Main.this, Hid.class)); finish(); }
+            else if (i == 5) size[selected] = Math.max(.6f, size[selected] - .1f);
+            else if (i == 6) size[selected] = Math.min(1.6f, size[selected] + .1f);
+            else if (i == 7 || i == 8) {
+                vibe[selected] = Math.max(0, Math.min(5, vibe[selected] + (i == 7 ? -1 : 1)));
                 buzz(vibe[selected]); save();   // feel the new level
             }
-            else if (i == 8) alpha = alpha <= 100 ? 255 : alpha - 40;
+            else if (i == 9) alpha = alpha <= 100 ? 255 : alpha - 40;
             else { sp.edit().clear().apply(); edit = false; recreate(); }
         }
         void assign(final int i) {
@@ -267,8 +324,8 @@ public class Main extends Activity {
             if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
                 for (int t = 0; t < toolCount(); t++)
                     if (Math.abs(x - toolX(t)) < toolW() && y < getHeight()*.13f) {
-                        if (t == 3 || t == 0 && !edit) { longPress(t, id); invalidate(); return true; }
-                        if (t != 6 && t != 7) buzz(NORMAL); tool(t); invalidate(); return true;
+                        if (t == 4 || t == 0 && !edit) { longPress(t, id); invalidate(); return true; }
+                        if (t != 7 && t != 8) buzz(NORMAL); tool(t); invalidate(); return true;
                     }
                 int g = hit(x, y);
                 if (g >= 0) {
