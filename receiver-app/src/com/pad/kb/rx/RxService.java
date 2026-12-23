@@ -17,7 +17,7 @@ public class RxService extends Service {
     static Runnable ui;
 
     final Handler main = new Handler(Looper.getMainLooper());
-    Process proc;
+    java.lang.Process proc;
     BufferedWriter toProc;
     WifiManager.WifiLock wifiLock;
     volatile boolean stopping;
@@ -151,7 +151,7 @@ public class RxService extends Service {
         if (toProc != null) {
             try { toProc.write("quit\n"); toProc.flush(); toProc.close(); } catch (Exception ignored) {}
         }
-        final Process p = proc;
+        final java.lang.Process p = proc;
         if (p != null) {
             new Thread(new Runnable() {
                 public void run() {
