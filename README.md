@@ -5,7 +5,7 @@ Unofficial; not affiliated with or endorsed by Konami.
 
 ## Features
 - Joystick (W A S D) and four buttons: Pass, Through, Dash, Clear
-- Tap anywhere on a button for its main key only; a short swipe adds the arrow key for that direction, held until you lift; swipe another way to change it
+- Tap or hold a button for its main key only; swiping sends only the arrow key for that direction (replacing the main key if it was already held), held until you lift; swipe another way to change it
 - Each button shows the key set for its tap and for each swipe direction
 - EDIT and EXIT need a long press, so a stray touch cannot interrupt a match
 - Edit mode: reassign keys, move and resize controls, change transparency (tap a control to select it, tap again to change its key)
