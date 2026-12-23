@@ -1,0 +1,88 @@
+name: Build APKs
+on:
+  push:
+    branches:
+      - arena/1d0e90b5-efootballgooglebookosblutoothc
+permissions:
+  contents: write
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Install Android build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 default-jdk-headless
+      - name: Build and verify both APKs
+        run: |
+          ./build.sh
+          ./receiver-app/build.sh
+          apksigner verify --print-certs build/efootball-google-book-controller.apk
+          apksigner verify --print-certs receiver-app/build/efootball-wifi-receiver.apk
+          aapt dump badging build/efootball-google-book-controller.apk | head -n 3
+          aapt dump badging receiver-app/build/efootball-wifi-receiver.apk | head -n 3
+      - name: End-to-end receiver test on real UHID
+        run: |
+          sudo modprobe uhid || { sudo apt-get install -y linux-modules-extra-$(uname -r) && sudo modprobe uhid; }
+          mkdir -p /tmp/rx
+          javac -encoding utf8 --release 8 -d /tmp/rx receiver-app/src/com/pad/kb/rx/Daemon.java
+          cat > /tmp/e2e.py <<'EOF'
+          import glob, os, select, socket, struct, subprocess, sys, time
+          def find(name):
+              for p in glob.glob('/sys/class/input/event*'):
+                  if open(p + '/device/name').read().strip() == name:
+                      return '/dev/input/' + os.path.basename(p)
+          def run(cmd):
+              p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+              try:
+                  for _ in range(100):
+                      time.sleep(.1)
+                      k, m = find('Efootball Wi-Fi Controller'), find('Efootball Wi-Fi Mouse')
+                      if k and m: break
+                  assert k and m, ('devices missing', k, m)
+                  time.sleep(1)
+                  fds = [os.open(k, os.O_RDONLY | os.O_NONBLOCK), os.open(m, os.O_RDONLY | os.O_NONBLOCK)]
+                  s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                  seq = 0
+                  def send(t, body):
+                      nonlocal seq
+                      seq += 1
+                      s.sendto(bytes([0xEF, t, seq >> 8, seq & 255]) + bytes(body), ('127.0.0.1', 4242))
+                      time.sleep(.05)
+                  send(1, [0, 0, 26, 0, 0, 0, 0, 0]); send(1, [0] * 8)
+                  send(3, [0, 10, 251]); send(3, [0, 10, 251])              # identical moves must both arrive
+                  send(3, [1, 0, 0]); send(3, [0, 0, 0]); send(3, [1, 0, 0]); send(3, [0, 0, 0])
+                  time.sleep(.5)
+                  got = []
+                  for fd in fds:
+                      ev = []
+                      while select.select([fd], [], [], .2)[0]:
+                          d = os.read(fd, 24 * 64)
+                          for i in range(0, len(d), 24):
+                              _, _, t, c, v = struct.unpack('qqHHi', d[i:i+24])
+                              if t in (1, 2): ev.append((t, c, v))
+                      os.close(fd); got.append(ev)
+                  print(got)
+                  assert got[0] == [(1, 17, 1), (1, 17, 0)], 'keyboard'
+                  assert got[1] == [(2, 0, 10), (2, 1, -5)] * 2 + [(1, 272, 1), (1, 272, 0)] * 2, 'mouse'
+              finally:
+                  p.terminate(); p.wait()
+              time.sleep(1)
+          run(['python3', 'receiver/wifi_hid_receiver.py'])
+          run(['java', '-cp', '/tmp/rx', 'com.pad.kb.rx.Daemon', '4242', 'ci'])
+          print('E2E PASSED')
+          EOF
+          sudo python3 /tmp/e2e.py
+      - name: Commit built APKs
+        run: |
+          cp build/efootball-google-book-controller.apk efootball-google-book-controller.apk
+          cp receiver-app/build/efootball-wifi-receiver.apk efootball-wifi-receiver.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f efootball-google-book-controller.apk efootball-wifi-receiver.apk
+          git commit -m "Build APKs for 4.2 [skip ci]"
+          git push origin "HEAD:${{ github.ref_name }}"
